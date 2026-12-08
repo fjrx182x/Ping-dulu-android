@@ -579,6 +579,11 @@ private class Patch2FakeApiService(
         Response.success(com.example.data.remote.dto.UserMutationResponseDto(success = true))
     override suspend fun updateUserProfile(userId: Long, request: com.example.data.remote.dto.UpdateUserRequestDto): Response<com.example.data.remote.dto.UserMutationResponseDto> =
         Response.success(com.example.data.remote.dto.UserMutationResponseDto(success = true))
+    override suspend fun getIndividualWorklog(month: String?): Response<com.example.data.remote.dto.WorklogResponseDto> =
+        Response.success(com.example.data.remote.dto.WorklogResponseDto(success = true))
+    override suspend fun logout(): Response<ResponseBody> = Response.success(ResponseBody.create(null, "{}"))
+    override suspend fun createWorklogPrintToken(body: com.example.data.remote.dto.WorklogPrintTokenRequestDto): Response<com.example.data.remote.dto.WorklogPrintTokenResponseDto> =
+        Response.success(com.example.data.remote.dto.WorklogPrintTokenResponseDto(success = true))
 }
 
 private class Patch2InMemoryTaskDao(initial: List<TaskEntity>) : TaskDao {

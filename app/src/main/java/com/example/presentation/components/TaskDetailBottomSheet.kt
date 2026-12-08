@@ -36,12 +36,15 @@ import androidx.compose.material.icons.rounded.AssignmentInd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.Handyman
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,11 +61,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -122,7 +128,15 @@ fun TaskDetailBottomSheet(
     onClaimTask: (taskId: Long) -> Unit = {},
     onDeleteTask: (taskId: Long) -> Unit = {},
     onAddChecklistStep: (taskId: Long, label: String) -> Unit = { _, _ -> },
-    onDelegateTechnicians: (taskId: Long, assigneeIds: List<Long>) -> Unit = { _, _ -> }
+    onDelegateTechnicians: (taskId: Long, assigneeIds: List<Long>) -> Unit = { _, _ -> },
+    onUpdateTechnicalNotes: (taskId: Long, technicalNotes: String) -> Unit = { _, _ -> },
+    onEditTaskDetails: (
+        taskId: Long,
+        title: String,
+        location: String,
+        createdAtMillis: Long,
+        trackedSeconds: Long
+    ) -> Unit = { _, _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -157,24 +171,80 @@ fun TaskDetailBottomSheet(
     ) {
         TaskPolicyHelper.canDelegateOrAddChecklist(task, currentUserId, currentUserName, currentUserRole)
     }
+    val canEditTechnicalNotes = remember(
+        task.creatorClient,
+        task.creatorRole,
+        task.createdById,
+        task.createdByName,
+        task.assignees,
+        task.assignedToId,
+        currentUserId,
+        currentUserName,
+        currentUserRole
+    ) {
+        TaskPolicyHelper.canEditTechnicalNotes(task, currentUserId, currentUserName, currentUserRole)
+    }
+
+    val canEditTaskDetails = remember(
+        task.assignees,
+        task.assignedToId,
+        currentUserId,
+        currentUserName,
+        currentUserRole
+    ) {
+        TaskPolicyHelper.canEditTaskDetails(task, currentUserId, currentUserName, currentUserRole)
+    }
 
     var showSnoozeDialog by remember { mutableStateOf(false) }
     var showBlockedDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showDelegateDialog by remember { mutableStateOf(false) }
+    var showEditTaskDialog by remember(task.id) { mutableStateOf(false) }
+    var isEditingTechnicalNotes by remember(task.id) { mutableStateOf(false) }
+    var technicalNotesDraft by remember(task.id, task.technicalNotes) {
+        mutableStateOf(task.technicalNotes)
+    }
     var newChecklistStepInput by remember(task.id) { mutableStateOf("") }
     var previewAttachment by remember { mutableStateOf<TaskAttachment?>(null) }
-    var pendingCameraUri by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+    var pendingCameraTarget by remember { mutableStateOf<CameraTempPhotoTarget?>(null) }
+    val coroutineScope = rememberCoroutineScope()
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val captured = pendingCameraUri
-        pendingCameraUri = null
-        if (success && captured != null) {
-            val (uri, fallbackName) = captured
-            readAttachmentPayloadFromUri(context, uri, fallbackName = fallbackName)?.let { (name, mime, bytes) ->
-                onUploadAttachment(task.id, name, mime, bytes)
+        val captured = pendingCameraTarget
+        pendingCameraTarget = null
+        if (captured != null) {
+            if (success) {
+                coroutineScope.launch {
+                    try {
+                        prepareAttachmentPayloadFromUri(
+                            context = context,
+                            uri = captured.uri,
+                            fallbackName = captured.fileName
+                        ).fold(
+                            onSuccess = { payload ->
+                                onUploadAttachment(
+                                    task.id,
+                                    payload.fileName,
+                                    payload.mimeType,
+                                    payload.bytes
+                                )
+                            },
+                            onFailure = { err ->
+                                Toast.makeText(
+                                    context,
+                                    err.localizedMessage ?: "Gagal memproses foto lampiran.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        )
+                    } finally {
+                        runCatching { captured.tempFile.delete() }
+                    }
+                }
+            } else {
+                runCatching { captured.tempFile.delete() }
             }
         }
     }
@@ -185,8 +255,8 @@ fun TaskDetailBottomSheet(
         if (granted) {
             val target = createCameraTempPhotoUri(context)
             if (target != null) {
-                pendingCameraUri = target
-                takePictureLauncher.launch(target.first)
+                pendingCameraTarget = target
+                takePictureLauncher.launch(target.uri)
             }
         }
     }
@@ -195,8 +265,24 @@ fun TaskDetailBottomSheet(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            readAttachmentPayloadFromUri(context, uri)?.let { (name, mime, bytes) ->
-                onUploadAttachment(task.id, name, mime, bytes)
+            coroutineScope.launch {
+                prepareAttachmentPayloadFromUri(context = context, uri = uri).fold(
+                    onSuccess = { payload ->
+                        onUploadAttachment(
+                            task.id,
+                            payload.fileName,
+                            payload.mimeType,
+                            payload.bytes
+                        )
+                    },
+                    onFailure = { err ->
+                        Toast.makeText(
+                            context,
+                            err.localizedMessage ?: "Gagal membaca berkas lampiran.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                )
             }
         }
     }
@@ -209,8 +295,8 @@ fun TaskDetailBottomSheet(
         if (hasPermission) {
             val target = createCameraTempPhotoUri(context)
             if (target != null) {
-                pendingCameraUri = target
-                takePictureLauncher.launch(target.first)
+                pendingCameraTarget = target
+                takePictureLauncher.launch(target.uri)
             }
         } else {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -264,6 +350,19 @@ fun TaskDetailBottomSheet(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (canEditTaskDetails) {
+                        IconButton(
+                            onClick = { showEditTaskDialog = true },
+                            enabled = !workspaceState.isUpdatingAction,
+                            modifier = Modifier.testTag("sheet_edit_task_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Edit detail tiket",
+                                tint = PingDuluNavy
+                            )
+                        }
+                    }
                     if (canCompleteOrDelete) {
                         IconButton(
                             onClick = { showDeleteConfirmDialog = true },
@@ -383,6 +482,24 @@ fun TaskDetailBottomSheet(
                         )
                     }
 
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Timer,
+                            contentDescription = "Lama pengerjaan",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Lama Pengerjaan: ${DateEpochUtil.formatDurationCompact(task.trackedSeconds)}",
+                            modifier = Modifier.testTag("sheet_duration_text"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
                     TaskLabelFlowRow(
                         labels = task.resolvedLabels,
                         modifier = Modifier.padding(top = 2.dp)
@@ -403,29 +520,199 @@ fun TaskDetailBottomSheet(
                     }
                 )
 
-                // Technical Notes
-                if (task.technicalNotes.isNotBlank()) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                // Interactive Technical & Field Notes ("CATATAN TEKNIS & LAPANGAN")
+                val isPlaceholderTechnicalNote = remember(task.technicalNotes) {
+                    val clean = task.technicalNotes.trim()
+                    clean.isEmpty() ||
+                        clean.equals("Dikerjakan", ignoreCase = true) ||
+                        clean.equals("Sedang Dikerjakan", ignoreCase = true) ||
+                        clean.equals("Tiket cepat dibuat dari aplikasi lapangan.", ignoreCase = true)
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sheet_technical_notes_card"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "CATATAN TEKNIS",
+                                text = "CATATAN TEKNIS & LAPANGAN",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 letterSpacing = 0.6.sp
                             )
-                            Text(
-                                text = task.technicalNotes,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                            if (canEditTechnicalNotes && !isEditingTechnicalNotes) {
+                                Surface(
+                                    onClick = {
+                                        technicalNotesDraft = if (
+                                            task.technicalNotes.trim().equals("Dikerjakan", ignoreCase = true) ||
+                                            task.technicalNotes.trim().equals(
+                                                "Tiket cepat dibuat dari aplikasi lapangan.",
+                                                ignoreCase = true
+                                            )
+                                        ) {
+                                            ""
+                                        } else {
+                                            task.technicalNotes
+                                        }
+                                        isEditingTechnicalNotes = true
+                                    },
+                                    enabled = !workspaceState.isUpdatingAction,
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = PingDuluNavy.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, PingDuluNavy.copy(alpha = 0.35f)),
+                                    modifier = Modifier.testTag("sheet_edit_technical_notes_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.EditNote,
+                                            contentDescription = "Isi atau edit catatan lapangan",
+                                            tint = PingDuluNavy,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = if (isPlaceholderTechnicalNote) {
+                                                "+ Isi Catatan Lapangan"
+                                            } else {
+                                                "Edit Catatan"
+                                            },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = PingDuluNavy
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isEditingTechnicalNotes) {
+                            val quickTemplates = remember {
+                                listOf(
+                                    "Temuan: ",
+                                    "Tindakan: ",
+                                    "Redaman / Sinyal: ",
+                                    "Perangkat Normal"
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                quickTemplates.forEachIndexed { idx, snippet ->
+                                    Surface(
+                                        onClick = {
+                                            val prefix = if (
+                                                technicalNotesDraft.isNotBlank() &&
+                                                !technicalNotesDraft.endsWith("\n") &&
+                                                !technicalNotesDraft.endsWith(" ")
+                                            ) {
+                                                "\n"
+                                            } else {
+                                                ""
+                                            }
+                                            technicalNotesDraft = technicalNotesDraft + prefix + snippet
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.testTag("sheet_notes_template_chip_$idx")
+                                    ) {
+                                        Text(
+                                            text = "+ ${snippet.trim()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = technicalNotesDraft,
+                                onValueChange = { technicalNotesDraft = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("sheet_technical_notes_input"),
+                                placeholder = {
+                                    Text(
+                                        text = "Masukkan catatan lapangan, hasil temuan perangkat, redaman optik, atau tindakan perbaikan...",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                },
+                                minLines = 3,
+                                maxLines = 6,
+                                shape = RoundedCornerShape(12.dp)
                             )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        technicalNotesDraft = task.technicalNotes
+                                        isEditingTechnicalNotes = false
+                                    },
+                                    modifier = Modifier.testTag("sheet_cancel_technical_notes_button")
+                                ) {
+                                    Text("Batal")
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    onClick = {
+                                        onUpdateTechnicalNotes(task.id, technicalNotesDraft.trim())
+                                        isEditingTechnicalNotes = false
+                                    },
+                                    enabled = !workspaceState.isUpdatingAction,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = PingDuluNavy,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.testTag("sheet_save_technical_notes_button")
+                                ) {
+                                    Text(
+                                        text = "Simpan Catatan",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        } else {
+                            if (task.technicalNotes.isNotBlank()) {
+                                Text(
+                                    text = task.technicalNotes,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.testTag("sheet_technical_notes_text")
+                                )
+                            }
+                            if (isPlaceholderTechnicalNote) {
+                                Text(
+                                    text = if (canEditTechnicalNotes) {
+                                        "Belum ada detail catatan lapangan. Ketuk \"+ Isi Catatan Lapangan\" untuk mencatat hasil temuan, redaman, atau tindakan perbaikan."
+                                    } else {
+                                        "Belum ada detail catatan lapangan pada tiket ini."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("sheet_technical_notes_empty_hint")
+                                )
+                            }
                         }
                     }
                 }
@@ -687,7 +974,7 @@ fun TaskDetailBottomSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             // Policy Notice Banner when current user cannot complete/delete this ticket
-            if (task.stage != Stage.DONE && !canCompleteOrDelete) {
+            if (!task.stage.isTerminal && !canCompleteOrDelete) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -722,7 +1009,7 @@ fun TaskDetailBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 when {
-                    task.stage == Stage.DONE -> {
+                    task.stage.isTerminal -> {
                         Button(
                             onClick = { onReopenTask(task.id) },
                             enabled = !workspaceState.isUpdatingAction,
@@ -953,6 +1240,24 @@ fun TaskDetailBottomSheet(
                 onDelegateTechnicians(task.id, selectedIds)
             },
             serverBaseUrl = serverBaseUrl
+        )
+    }
+
+    if (showEditTaskDialog && canEditTaskDetails) {
+        EditTaskDialog(
+            task = task,
+            isUpdating = workspaceState.isUpdatingAction,
+            onDismiss = { showEditTaskDialog = false },
+            onSave = { newTitle, newLocation, newCreatedAtMillis, newTrackedSeconds ->
+                onEditTaskDetails(
+                    task.id,
+                    newTitle,
+                    newLocation,
+                    newCreatedAtMillis,
+                    newTrackedSeconds
+                )
+                showEditTaskDialog = false
+            }
         )
     }
 

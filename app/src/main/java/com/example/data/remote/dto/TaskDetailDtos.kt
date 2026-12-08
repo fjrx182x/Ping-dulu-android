@@ -44,6 +44,12 @@ data class SpeedTestRecordRequestDto(
 
 @JsonClass(generateAdapter = true)
 data class TaskPatchRequestDto(
+    @Json(name = "title")
+    val title: String? = null,
+    @Json(name = "location")
+    val location: String? = null,
+    @Json(name = "created_at")
+    val createdAtMillis: Long? = null,
     @Json(name = "tracked_seconds")
     val trackedSeconds: Long? = null,
     @Json(name = "scheduled_date_epoch_day")
@@ -59,7 +65,9 @@ data class TaskPatchRequestDto(
     @Json(name = "assignee_ids")
     val assigneeIds: List<Long>? = null,
     @Json(name = "assigned_to_id")
-    val assignedToId: Long? = null
+    val assignedToId: Long? = null,
+    @Json(name = "technical_notes")
+    val technicalNotes: String? = null
 )
 
 /**
@@ -534,6 +542,7 @@ object TaskDetailResponseParser {
             Stage.IN_PROGRESS.apiValue, "PROGRESS", "DOING", "ACTIVE" -> Stage.IN_PROGRESS.displayLabel
             "WAITING_USER", "WAITING", "PENDING_USER", "ON_HOLD" -> "Menunggu User"
             Stage.DONE.apiValue, "COMPLETED", "CLOSED" -> Stage.DONE.displayLabel
+            Stage.CANCELED.apiValue, "CANCELLED", "BATAL", "DIBATALKAN" -> Stage.CANCELED.displayLabel
             else -> value.trim()
         }
     }

@@ -395,4 +395,56 @@ object DateEpochUtil {
         val seconds = safeSeconds % 60L
         return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
     }
+
+    fun formatDurationCompact(totalSeconds: Long): String {
+        val safeSeconds = totalSeconds.coerceAtLeast(0L)
+        if (safeSeconds == 0L) return "0m"
+        val hours = safeSeconds / 3600L
+        val minutes = (safeSeconds % 3600L) / 60L
+        val seconds = safeSeconds % 60L
+        return when {
+            hours > 0L && minutes > 0L -> "${hours}j ${minutes}m"
+            hours > 0L -> "${hours}j 0m"
+            minutes > 0L -> "${minutes}m"
+            else -> "${seconds}d"
+        }
+    }
+
+    fun reportedDateAndTimeParts(
+        timestampMillis: Long,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = JAKARTA_TIME_ZONE
+    ): Pair<Long, Int> {
+        val safeMillis = if (timestampMillis > 0L) timestampMillis else nowMillis
+        val cal = Calendar.getInstance(timeZone).apply { timeInMillis = safeMillis }
+        val epochDay = toEpochDay(
+            year = cal.get(Calendar.YEAR),
+            monthZeroBased = cal.get(Calendar.MONTH),
+            dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
+        )
+        val minutesFromMidnight = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        return epochDay to minutesFromMidnight
+    }
+
+    fun combineEpochDayAndMinutesToMillis(
+        epochDay: Long,
+        minutesFromMidnight: Int,
+        timeZone: TimeZone = JAKARTA_TIME_ZONE
+    ): Long {
+        val utcCal = utcCalendarForEpochDay(epochDay)
+        val safeMinutes = minutesFromMidnight.coerceIn(0, 23 * 60 + 59)
+        val localCal = Calendar.getInstance(timeZone).apply {
+            clear()
+            set(
+                utcCal.get(Calendar.YEAR),
+                utcCal.get(Calendar.MONTH),
+                utcCal.get(Calendar.DAY_OF_MONTH),
+                safeMinutes / 60,
+                safeMinutes % 60,
+                0
+            )
+            set(Calendar.MILLISECOND, 0)
+        }
+        return localCal.timeInMillis
+    }
 }

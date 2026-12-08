@@ -660,7 +660,7 @@ fun ProfileScreen(
                                 if (!uiState.profileErrorMessage.isNullOrBlank()) onClearProfileError()
                             },
                             label = { Text("Kata Sandi Baru") },
-                            placeholder = { Text("Minimal 4 karakter") },
+                            placeholder = { Text("Minimal 8 karakter") },
                             leadingIcon = {
                                 Icon(imageVector = Icons.Rounded.Lock, contentDescription = null)
                             },
@@ -737,8 +737,8 @@ fun ProfileScreen(
                                     return@Button
                                 }
                                 if (newPassword.isNotEmpty()) {
-                                    if (newPassword.length < 4) {
-                                        localValidationError = "Kata sandi baru minimal 4 karakter."
+                                    if (newPassword.length < 8) {
+                                        localValidationError = "Kata sandi baru minimal 8 karakter."
                                         return@Button
                                     }
                                     if (newPassword != confirmPassword) {

@@ -5,15 +5,15 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="datastore/pingdulu_field_ops_prefs.preferences_pb" />
+        <exclude domain="database" path="pingdulu_field_ops.db" />
+        <exclude domain="database" path="pingdulu_field_ops.db-wal" />
+        <exclude domain="database" path="pingdulu_field_ops.db-shm" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="datastore/pingdulu_field_ops_prefs.preferences_pb" />
+        <exclude domain="database" path="pingdulu_field_ops.db" />
+        <exclude domain="database" path="pingdulu_field_ops.db-wal" />
+        <exclude domain="database" path="pingdulu_field_ops.db-shm" />
     </device-transfer>
-    -->
 </data-extraction-rules>

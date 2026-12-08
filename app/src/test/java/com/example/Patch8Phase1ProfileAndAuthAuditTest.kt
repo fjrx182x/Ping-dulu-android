@@ -532,4 +532,7 @@ private class Patch8FakeApiService(
     override suspend fun getCalendar(year: Int, month: Int): Response<CalendarAgendaResponseDto> = Response.success(CalendarAgendaResponseDto(year = year, month = month))
     override suspend fun postSpeedTestRecord(body: SpeedTestRecordRequestDto): Response<ResponseBody> = Response.success("{}".toResponseBody(jsonMedia))
     override suspend fun getSpeedTestRecordsRaw(): Response<ResponseBody> = Response.success("[]".toResponseBody(jsonMedia))
+    override suspend fun getIndividualWorklog(month: String?): Response<com.example.data.remote.dto.WorklogResponseDto> = Response.success(com.example.data.remote.dto.WorklogResponseDto(success = true))
+    override suspend fun logout(): Response<ResponseBody> = Response.success(ResponseBody.create(null, "{}"))
+    override suspend fun createWorklogPrintToken(body: com.example.data.remote.dto.WorklogPrintTokenRequestDto): Response<com.example.data.remote.dto.WorklogPrintTokenResponseDto> = Response.success(com.example.data.remote.dto.WorklogPrintTokenResponseDto(success = true))
 }

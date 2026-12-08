@@ -39,6 +39,7 @@ import com.example.domain.model.TaskActivityFeed
 import com.example.domain.model.TaskAttachment
 import com.example.domain.model.TaskComment
 import com.example.domain.model.TaskDetailWorkspaceState
+import com.example.domain.model.TaskPolicyHelper
 import com.example.domain.model.TicketCategory
 import com.example.domain.model.UserProfile
 import com.example.domain.model.isDeactivatedAccountErrorPayload
@@ -61,6 +62,10 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.Response
+import android.content.Context
+import coil.imageLoader
+import java.io.File
+import java.util.Locale
 import java.util.UUID
 
 class TaskRepositoryImpl(
@@ -68,7 +73,8 @@ class TaskRepositoryImpl(
     private val apiServiceProvider: () -> PingDuluApiService,
     private val appPreferences: AppPreferences? = null,
     private val database: AppDatabase? = null,
-    private val converters: TaskConverters = TaskConverters()
+    private val converters: TaskConverters = TaskConverters(),
+    private val appContext: Context? = null
 ) : TaskRepository {
 
     private val lastSyncErrorFlow = MutableStateFlow<String?>(null)
@@ -305,8 +311,14 @@ class TaskRepositoryImpl(
                     } else {
                         existing.timeSlotLabel
                     }
+                    val preservedLocation = if (!dto.location.isNullOrBlank() || !dto.siteLocation.isNullOrBlank()) {
+                        mapped.location
+                    } else {
+                        existing?.location?.takeIf { it.isNotBlank() } ?: mapped.location
+                    }
                     val cachedAttachments = existing?.attachments.orEmpty()
                     mapped.copy(
+                        location = preservedLocation,
                         scheduledDateEpochDay = preservedEpochDay,
                         scheduledTimeMinutes = preservedTimeMinutes,
                         timeSlotLabel = preservedTimeSlot,
@@ -985,6 +997,153 @@ class TaskRepositoryImpl(
         }
     }
 
+    override suspend fun updateTechnicalNotes(
+        taskId: Long,
+        technicalNotes: String
+    ): Result<Task> = withContext(Dispatchers.IO) {
+        val existing = taskDao.getTaskByIdOnce(taskId)
+            ?: return@withContext Result.failure(IllegalStateException("Tiket tidak ditemukan."))
+        val cleanNotes = technicalNotes.trim()
+        val now = System.currentTimeMillis()
+        val optimistic = existing.copy(
+            technicalNotes = cleanNotes,
+            isSynced = false,
+            updatedAtMillis = now
+        )
+        taskDao.upsertTask(optimistic)
+
+        if (taskId <= 0L) {
+            return@withContext Result.success(optimistic.toDomain())
+        }
+
+        try {
+            val response = apiServiceProvider().patchTask(
+                id = taskId,
+                body = TaskPatchRequestDto(
+                    technicalNotes = cleanNotes
+                )
+            )
+            when {
+                response.isSuccessful -> {
+                    val finalized = optimistic.copy(isSynced = true)
+                    taskDao.upsertTask(finalized)
+                    recentlyMutatedServerTaskIds[finalized.id] = now
+                    lastSyncErrorFlow.value = null
+                    Result.success(finalized.toDomain())
+                }
+                response.code() == 403 -> {
+                    taskDao.upsertTask(existing)
+                    val errMsg = extractPolicyErrorMessage(response)
+                    lastSyncErrorFlow.value = errMsg
+                    Result.failure(IllegalStateException(errMsg))
+                }
+                else -> {
+                    val err = formatHttpError(response, "PATCH technical_notes")
+                    lastSyncErrorFlow.value = err
+                    // Keep optimistic field notes in Room (isSynced=false) so offline work is never lost
+                    Result.success(optimistic.toDomain())
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            lastSyncErrorFlow.value = e.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: "Sedang offline — catatan lapangan disimpan lokal"
+            Result.success(optimistic.toDomain())
+        }
+    }
+
+    override suspend fun updateTaskDetails(
+        taskId: Long,
+        title: String,
+        location: String,
+        createdAtMillis: Long,
+        trackedSeconds: Long
+    ): Result<Task> = withContext(Dispatchers.IO) {
+        val existing = taskDao.getTaskByIdOnce(taskId)
+            ?: return@withContext Result.failure(IllegalStateException("Tiket tidak ditemukan."))
+
+        val session = runCatching { appPreferences?.sessionFlow?.first() }.getOrNull()
+        if (session != null && (session.authToken.isNotBlank() || session.userId > 0L || session.technicianName.isNotBlank())) {
+            val allowed = TaskPolicyHelper.canEditTaskDetails(
+                task = existing.toDomain(),
+                currentUserId = session.userId,
+                currentUserName = session.technicianName,
+                currentUserRole = session.technicianRole
+            )
+            if (!allowed) {
+                return@withContext Result.failure(
+                    IllegalStateException("Hanya administrator atau teknisi yang ditugaskan yang dapat mengedit tiket ini.")
+                )
+            }
+        }
+
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Judul tiket tidak boleh kosong."))
+        }
+        val cleanLocation = location.trim().ifBlank { "Lokasi Lapangan" }
+        val safeCreatedAtMillis = createdAtMillis.takeIf { it > 0L } ?: existing.createdAtMillis
+        val safeTrackedSeconds = trackedSeconds.coerceAtLeast(0L)
+        val now = maxOf(System.currentTimeMillis(), safeCreatedAtMillis + 1L)
+
+        val optimistic = existing.copy(
+            title = cleanTitle,
+            location = cleanLocation,
+            createdAtMillis = safeCreatedAtMillis,
+            trackedSeconds = safeTrackedSeconds,
+            isSynced = false,
+            updatedAtMillis = now
+        )
+        taskDao.upsertTask(optimistic)
+
+        if (taskId <= 0L) {
+            return@withContext Result.success(optimistic.toDomain())
+        }
+
+        try {
+            val response = apiServiceProvider().patchTask(
+                id = taskId,
+                body = TaskPatchRequestDto(
+                    title = cleanTitle,
+                    location = cleanLocation,
+                    createdAtMillis = safeCreatedAtMillis,
+                    trackedSeconds = safeTrackedSeconds
+                )
+            )
+            when {
+                response.isSuccessful -> {
+                    val finalized = optimistic.copy(isSynced = true)
+                    taskDao.upsertTask(finalized)
+                    recentlyMutatedServerTaskIds[finalized.id] = System.currentTimeMillis()
+                    lastSyncErrorFlow.value = null
+                    Result.success(finalized.toDomain())
+                }
+                response.code() == 403 || response.code() == 400 || response.code() == 422 -> {
+                    taskDao.upsertTask(existing)
+                    val errMsg = if (response.code() == 403) {
+                        extractPolicyErrorMessage(response)
+                    } else {
+                        formatHttpError(response, "PATCH detail tiket")
+                    }
+                    lastSyncErrorFlow.value = errMsg
+                    Result.failure(IllegalStateException(errMsg))
+                }
+                else -> {
+                    val err = formatHttpError(response, "PATCH detail tiket")
+                    lastSyncErrorFlow.value = err
+                    Result.success(optimistic.toDomain())
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            lastSyncErrorFlow.value = e.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: "Sedang offline — perubahan tiket disimpan lokal"
+            Result.success(optimistic.toDomain())
+        }
+    }
+
     override suspend fun deleteTask(taskId: Long): Result<Unit> = withContext(Dispatchers.IO) {
         val existing = taskDao.getTaskByIdOnce(taskId)
             ?: return@withContext Result.failure(IllegalStateException("Tiket tidak ditemukan."))
@@ -1316,8 +1475,23 @@ class TaskRepositoryImpl(
             )
         }
         try {
-            val safeFileName = fileName.trim().ifBlank { "bukti_${System.currentTimeMillis()}.jpg" }
+            val safeFileName = fileName
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .replace(Regex("[^A-Za-z0-9._\\- ]"), "_")
+                .trim()
+                .trim('.')
+                .take(120)
+                .ifBlank { "bukti_${System.currentTimeMillis()}.jpg" }
             val safeMime = mimeType.trim().ifBlank { "application/octet-stream" }
+            val normalizedMime = safeMime.lowercase(Locale.ROOT)
+            if (normalizedMime in BLOCKED_ATTACHMENT_MIMES ||
+                safeFileName.substringAfterLast('.', "").lowercase(Locale.ROOT) in BLOCKED_ATTACHMENT_EXTENSIONS
+            ) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Tipe berkas tidak diizinkan untuk diunggah.")
+                )
+            }
             val requestBody = bytes.toRequestBody(safeMime.toMediaTypeOrNull())
             val multipart = MultipartBody.Part.createFormData("file", safeFileName, requestBody)
             val res = apiServiceProvider().uploadAttachment(taskId = taskId, file = multipart)
@@ -1757,6 +1931,33 @@ class TaskRepositoryImpl(
         taskDao.deleteAllSyncedTasks()
     }
 
+    override suspend fun revokeServerSessionBestEffort(): Unit = withContext(Dispatchers.IO) {
+        try {
+            apiServiceProvider().logout()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Best-effort revocation; local logout must still proceed offline or on older backends
+        }
+        Unit
+    }
+
+    override suspend fun clearLocalSensitiveCaches(): Unit = withContext(Dispatchers.IO) {
+        val ctx = appContext ?: return@withContext
+        runCatching {
+            val photosDir = File(ctx.cacheDir, "field_photos")
+            if (photosDir.exists()) {
+                photosDir.listFiles()?.forEach { file -> runCatching { file.delete() } }
+            }
+        }
+        runCatching {
+            val loader = ctx.imageLoader
+            loader.memoryCache?.clear()
+            loader.diskCache?.clear()
+        }
+        Unit
+    }
+
     override suspend fun refreshMyProfile(): Result<UserProfile> = withContext(Dispatchers.IO) {
         try {
             val response = apiServiceProvider().getMyProfile()
@@ -1825,7 +2026,7 @@ class TaskRepositoryImpl(
                 "avatar_${System.currentTimeMillis()}.${AvatarUploadHelper.extensionForMime(normalizedMime)}"
             }
             val part = MultipartBody.Part.createFormData(
-                "file",
+                "avatar",
                 safeFileName,
                 bytes.toRequestBody(normalizedMime.toMediaType())
             )
@@ -1879,7 +2080,22 @@ class TaskRepositoryImpl(
             if (!response.isSuccessful) {
                 return@withContext Result.failure(IllegalStateException(formatHttpError(response, "DELETE avatar")))
             }
-            appPreferences?.updateAvatarUrl(null)
+            val returnedUser = response.body()?.user?.toUserProfile()
+            if (returnedUser != null) {
+                appPreferences?.updateUserProfile(
+                    userId = returnedUser.id.takeIf { it > 0L },
+                    username = returnedUser.username.takeIf { it.isNotBlank() },
+                    displayName = returnedUser.displayName.takeIf { it.isNotBlank() },
+                    role = returnedUser.role.takeIf { it.isNotBlank() },
+                    avatarUrl = null,
+                    clearAvatarIfNull = true,
+                    department = returnedUser.department.orEmpty(),
+                    subDepartment = returnedUser.subDepartment.orEmpty(),
+                    isActive = returnedUser.isActive
+                )
+            } else {
+                appPreferences?.updateAvatarUrl(null)
+            }
             runCatching { refreshCatalogsFromServer() }
             Result.success(Unit)
         } catch (ce: CancellationException) {
@@ -1904,9 +2120,9 @@ class TaskRepositoryImpl(
             val cleanPassword = password?.takeIf { it.isNotEmpty() }
             val cleanDept = department?.trim()
             val cleanSubDept = subDepartment?.trim()
-            if (cleanPassword != null && cleanPassword.length < 4) {
+            if (cleanPassword != null && cleanPassword.length < MIN_PASSWORD_LENGTH) {
                 return@withContext Result.failure(
-                    IllegalArgumentException("Kata sandi baru minimal 4 karakter.")
+                    IllegalArgumentException("Kata sandi baru minimal $MIN_PASSWORD_LENGTH karakter.")
                 )
             }
             val request = UpdateUserRequestDto(
@@ -2129,14 +2345,22 @@ class TaskRepositoryImpl(
                 }
 
                 if (matched != null) {
+                    val preservedMatched = if (matched.location == "Lokasi Lapangan" && activeEntity.location != "Lokasi Lapangan") {
+                        matched.copy(location = activeEntity.location)
+                    } else {
+                        matched
+                    }
+                    val preservedRemoteEntities = remoteEntities.map { remote ->
+                        if (remote.id == preservedMatched.id) preservedMatched else remote
+                    }
                     runInTransactionIfAvailable {
                         taskDao.deleteTaskById(activeEntity.id)
                         taskDao.deletePendingByClientSyncId(stableSyncId)
-                        taskDao.upsertTasks(remoteEntities)
+                        taskDao.upsertTasks(preservedRemoteEntities)
                     }
                     appPreferences?.updateLastSyncedAt(now)
                     lastSyncErrorFlow.value = null
-                    CreateUploadOutcome.Synced(matched)
+                    CreateUploadOutcome.Synced(preservedMatched)
                 } else {
                     // Never delete local pending task when server confirmation is absent
                     if (remoteEntities.isNotEmpty()) {
@@ -2256,17 +2480,27 @@ class TaskRepositoryImpl(
                         )
                     }
                 }
-                if (entity.isBlocked || entity.snoozedUntilMillis != null || (!entity.isTimerRunning && entity.trackedSeconds > 0L)) {
+                if (
+                    entity.isBlocked ||
+                    entity.snoozedUntilMillis != null ||
+                    (!entity.isTimerRunning && entity.trackedSeconds > 0L) ||
+                    entity.technicalNotes.isNotBlank() ||
+                    entity.updatedAtMillis > entity.createdAtMillis
+                ) {
                     runCatching {
                         api.patchTask(
                             id = entity.id,
                             body = TaskPatchRequestDto(
-                                trackedSeconds = entity.trackedSeconds.takeIf { !entity.isTimerRunning && it > 0L },
+                                title = entity.title.takeIf { it.isNotBlank() },
+                                location = entity.location.takeIf { it.isNotBlank() },
+                                createdAtMillis = entity.createdAtMillis.takeIf { it > 0L },
+                                trackedSeconds = if (!entity.isTimerRunning) entity.trackedSeconds else null,
                                 scheduledDateEpochDay = entity.scheduledDateEpochDay,
                                 scheduledTimeMinutes = entity.scheduledTimeMinutes,
                                 snoozedUntilMillis = entity.snoozedUntilMillis,
                                 isBlocked = if (entity.isBlocked) 1 else 0,
-                                blockedReason = entity.blockedReason.orEmpty()
+                                blockedReason = entity.blockedReason.orEmpty(),
+                                technicalNotes = entity.technicalNotes.takeIf { it.isNotBlank() }
                             )
                         )
                     }
@@ -2348,5 +2582,24 @@ class TaskRepositoryImpl(
             lastSyncErrorFlow.value = e.localizedMessage?.takeIf { it.isNotBlank() }
                 ?: "Sedang offline — antre sinkronisasi otomatis"
         }
+    }
+
+    companion object {
+        const val MIN_PASSWORD_LENGTH = 8
+
+        private val BLOCKED_ATTACHMENT_MIMES = setOf(
+            "application/vnd.android.package-archive",
+            "application/x-msdownload",
+            "application/x-executable",
+            "application/x-sh",
+            "application/javascript",
+            "text/javascript",
+            "text/html",
+            "image/svg+xml"
+        )
+
+        private val BLOCKED_ATTACHMENT_EXTENSIONS = setOf(
+            "apk", "exe", "msi", "sh", "bat", "cmd", "js", "html", "htm", "svg", "php", "jar", "dex"
+        )
     }
 }

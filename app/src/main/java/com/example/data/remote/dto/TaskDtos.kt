@@ -194,6 +194,8 @@ data class TaskDto(
     val timerStartedAtMillis: Long? = null,
     @Json(name = "location")
     val location: String? = null,
+    @Json(name = "site_location")
+    val siteLocation: String? = null,
     @Json(name = "sla_target_time")
     val slaTargetTime: String? = null,
     @Json(name = "created_at")
@@ -333,7 +335,9 @@ fun TaskDto.toEntity(nowMillis: Long = System.currentTimeMillis()): TaskEntity {
         trackedSeconds = (trackedSeconds ?: 0L).coerceAtLeast(0L),
         isTimerRunning = isRunning,
         timerStartedAtMillis = if (isRunning) timerStartedAtMillis else null,
-        location = location.orEmpty().ifBlank { "Lokasi Lapangan" },
+        location = location?.trim()?.takeIf { it.isNotEmpty() }
+            ?: siteLocation?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Lokasi Lapangan",
         slaTargetTime = slaTargetTime.orEmpty(),
         checklist = orderedChecklist,
         assignees = resolvedAssignees,

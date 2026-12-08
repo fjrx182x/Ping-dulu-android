@@ -12,12 +12,14 @@ import com.example.domain.model.OfficialDefaultLabels
 import com.example.domain.model.OfficialLabel
 import com.example.domain.model.Task
 import com.example.domain.model.TicketCategory
+import com.example.domain.model.WorklogPeriodUtil
 
 enum class StatusFilter(val label: String) {
     ALL("Semua"),
     BACKLOG("Antrean"),
     IN_PROGRESS("Proses"),
-    DONE("Selesai")
+    DONE("Selesai"),
+    CANCELED("Dibatalkan")
 }
 
 enum class LayoutMode {
@@ -87,7 +89,8 @@ data class StatusFilterCounts(
     val all: Int = 0,
     val backlog: Int = 0,
     val inProgress: Int = 0,
-    val done: Int = 0
+    val done: Int = 0,
+    val canceled: Int = 0
 )
 
 @Immutable
@@ -145,8 +148,12 @@ data class ScheduleUiState(
     val calendarYear: Int = DateEpochUtil.yearMonthFromEpochDay(DateEpochUtil.todayEpochDay()).first,
     val calendarMonth: Int = DateEpochUtil.yearMonthFromEpochDay(DateEpochUtil.todayEpochDay()).second,
     val calendarSelectedEpochDay: Long = DateEpochUtil.todayEpochDay(),
-    val isLoadingCalendar: Boolean = false
+    val isLoadingCalendar: Boolean = false,
+    val selectedWorklogMonth: String = WorklogPeriodUtil.currentYearMonthKey()
 ) {
+    val selectedWorklogMonthLabel: String
+        get() = WorklogPeriodUtil.formatMonthLabel(selectedWorklogMonth)
+
     val isLoggedIn: Boolean
         get() = !authToken.isNullOrBlank()
 

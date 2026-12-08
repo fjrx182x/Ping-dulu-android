@@ -20,6 +20,9 @@ import com.example.data.remote.dto.TimerActionRequestDto
 import com.example.data.remote.dto.UpdateUserRequestDto
 import com.example.data.remote.dto.UserMutationResponseDto
 import com.example.data.remote.dto.WorkTaskResponseDto
+import com.example.data.remote.dto.WorklogPrintTokenRequestDto
+import com.example.data.remote.dto.WorklogPrintTokenResponseDto
+import com.example.data.remote.dto.WorklogResponseDto
 import okhttp3.MultipartBody
 import okhttp3.ResponseBody
 import retrofit2.Response
@@ -39,6 +42,10 @@ interface PingDuluApiService {
     suspend fun login(
         @Body body: LoginRequestDto
     ): Response<LoginResponseDto>
+
+    // Security Patch: Best-effort server-side session token revocation on logout
+    @POST("api/auth/logout")
+    suspend fun logout(): Response<ResponseBody>
 
     // Patch Ke-8: Fresh authenticated profile & soft-deactivation check
     @GET("api/auth/me")
@@ -189,6 +196,18 @@ interface PingDuluApiService {
 
     @GET("api/speedtest/records")
     suspend fun getSpeedTestRecordsRaw(): Response<ResponseBody>
+
+    // Patch Ke-11: Generate Worklog Bulanan (Individual JSON feed)
+    @GET("api/worklog/individual")
+    suspend fun getIndividualWorklog(
+        @Query("month") month: String? = null
+    ): Response<WorklogResponseDto>
+
+    // Security Patch: Short-lived one-time print token so main Bearer token is never exposed in browser URL
+    @POST("api/worklog/print-token")
+    suspend fun createWorklogPrintToken(
+        @Body body: WorklogPrintTokenRequestDto
+    ): Response<WorklogPrintTokenResponseDto>
 
     companion object {
         const val FIXED_BASE_URL = "https://ping.fjrx.my.id/"

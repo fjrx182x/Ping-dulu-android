@@ -67,7 +67,7 @@ class AppPreferences(context: Context) : TokenProvider {
     private var cachedServerBaseUrl: String = NetworkModule.DEFAULT_BASE_URL
 
     val sessionFlow: Flow<UserSessionPrefs> = dataStore.data.map { prefs ->
-        val token = prefs[KEY_AUTH_TOKEN].orEmpty()
+        val token = TokenCryptoHelper.decrypt(prefs[KEY_AUTH_TOKEN])
         val userId = prefs[KEY_USER_ID] ?: 0L
         cachedToken = token.ifBlank { null }
         cachedUserId = userId
@@ -109,7 +109,7 @@ class AppPreferences(context: Context) : TokenProvider {
 
     suspend fun warmUpTokenCache() {
         val prefs = dataStore.data.first()
-        cachedToken = prefs[KEY_AUTH_TOKEN]?.takeIf { it.isNotBlank() }
+        cachedToken = TokenCryptoHelper.decrypt(prefs[KEY_AUTH_TOKEN]).takeIf { it.isNotBlank() }
         cachedUserId = prefs[KEY_USER_ID] ?: 0L
         cachedServerBaseUrl = NetworkModule.DEFAULT_BASE_URL
     }
@@ -129,7 +129,7 @@ class AppPreferences(context: Context) : TokenProvider {
         cachedToken = trimmedToken.ifBlank { null }
         cachedUserId = userId
         dataStore.edit { prefs ->
-            prefs[KEY_AUTH_TOKEN] = trimmedToken
+            prefs[KEY_AUTH_TOKEN] = TokenCryptoHelper.encrypt(trimmedToken)
             if (userId > 0L) prefs[KEY_USER_ID] = userId else prefs.remove(KEY_USER_ID)
             if (username.isNotBlank()) prefs[KEY_USERNAME] = username.trim() else prefs.remove(KEY_USERNAME)
             if (technicianName.isNotBlank()) prefs[KEY_TECH_NAME] = technicianName.trim()

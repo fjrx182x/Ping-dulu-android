@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FilterAlt
@@ -35,6 +37,8 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.ui.semantics.semantics
+import com.example.domain.model.formatRoleDisplayName
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,6 +92,7 @@ fun ScheduleScreen(
     onOpenDrawer: () -> Unit,
     onResetDrawerFilters: () -> Unit,
     onOpenProfile: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showNotificationCenterSheet by remember { mutableStateOf(false) }
@@ -430,20 +435,57 @@ private fun ScheduleTopAppBar(
                         }
                     }
 
-                    IconButton(
-                        onClick = onProfileClick,
-                        modifier = Modifier.testTag("top_profile_avatar_button")
+                    val roleShortLabel = remember(uiState.technicianRole) {
+                        formatRoleDisplayName(uiState.technicianRole)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onProfileClick)
+                            .semantics(mergeDescendants = true) {}
+                            .testTag("top_profile_avatar_button")
                     ) {
-                        UserAvatar(
-                            avatarUrl = uiState.technicianAvatarUrl,
-                            displayName = uiState.technicianName,
-                            size = 36.dp,
-                            isActive = uiState.technicianIsActive,
-                            showActiveBadge = true,
-                            serverBaseUrl = uiState.serverBaseUrl,
-                            ringColor = MaterialTheme.colorScheme.surface,
-                            ringWidth = 1.5.dp
-                        )
+                        Row(
+                            modifier = Modifier.padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            UserAvatar(
+                                avatarUrl = uiState.technicianAvatarUrl,
+                                displayName = uiState.technicianName,
+                                size = 30.dp,
+                                isActive = uiState.technicianIsActive,
+                                showActiveBadge = true,
+                                serverBaseUrl = uiState.serverBaseUrl,
+                                ringColor = MaterialTheme.colorScheme.surface,
+                                ringWidth = 1.5.dp
+                            )
+                            Column(
+                                modifier = Modifier.widthIn(max = 96.dp),
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = uiState.technicianName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = roleShortLabel,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }

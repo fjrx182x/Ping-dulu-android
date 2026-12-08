@@ -97,6 +97,17 @@ interface TaskRepository {
     suspend fun delegateTechnicians(taskId: Long, assigneeIds: List<Long>): Result<Task> =
         Result.failure(UnsupportedOperationException("Not implemented"))
 
+    suspend fun updateTechnicalNotes(taskId: Long, technicalNotes: String): Result<Task> =
+        Result.failure(UnsupportedOperationException("Not implemented"))
+
+    suspend fun updateTaskDetails(
+        taskId: Long,
+        title: String,
+        location: String,
+        createdAtMillis: Long,
+        trackedSeconds: Long
+    ): Result<Task> = Result.failure(UnsupportedOperationException("Not implemented"))
+
     suspend fun completeTaskWithPolicy(taskId: Long): Result<Unit> {
         markTaskCompleted(taskId)
         return Result.success(Unit)
@@ -118,6 +129,8 @@ interface TaskRepository {
 
     suspend fun login(username: String, password: String): Result<String>
     suspend fun clearSyncedCacheOnLogout()
+    suspend fun revokeServerSessionBestEffort() {}
+    suspend fun clearLocalSensitiveCaches() {}
 
     // Patch Ke-8: Technician Profile, 10 MB Avatar Upload & Soft-Deactivation Guard
     suspend fun refreshMyProfile(): Result<com.example.domain.model.UserProfile> =

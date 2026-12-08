@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.AssignmentInd
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Handyman
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.HorizontalDivider
@@ -74,6 +75,7 @@ fun KanbanBoardScreen(
     val backlogCount = uiState.allTasks.count { it.stage == Stage.BACKLOG }
     val inProgressCount = uiState.allTasks.count { it.stage == Stage.IN_PROGRESS }
     val doneCount = uiState.allTasks.count { it.stage == Stage.DONE }
+    val canceledCount = uiState.allTasks.count { it.stage == Stage.CANCELED }
 
     val stageTasks = uiState.allTasks
         .filter { it.stage == selectedStage }
@@ -116,10 +118,10 @@ fun KanbanBoardScreen(
                     )
                 }
 
-                // 3 Behance Stage Selector Tabs
+                // 4 Behance Stage Selector Tabs (Antrean, Proses, Selesai, Dibatalkan)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     StageBoardPill(
                         stage = Stage.BACKLOG,
@@ -143,6 +145,14 @@ fun KanbanBoardScreen(
                         dotColor = extendedColors.pillDone,
                         selected = selectedStage == Stage.DONE,
                         onClick = { selectedStage = Stage.DONE },
+                        modifier = Modifier.weight(1f)
+                    )
+                    StageBoardPill(
+                        stage = Stage.CANCELED,
+                        count = canceledCount,
+                        dotColor = extendedColors.pillCanceled,
+                        selected = selectedStage == Stage.CANCELED,
+                        onClick = { selectedStage = Stage.CANCELED },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -235,23 +245,25 @@ private fun StageBoardPill(
         border = BorderStroke(1.dp, if (selected) PingDuluNavy else MaterialTheme.colorScheme.outline)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
                     .background(dotColor)
             )
             Text(
                 text = " ${stage.displayLabel} ($count)",
-                fontSize = 11.sp,
+                fontSize = 10.5.sp,
+                letterSpacing = (-0.2).sp,
                 fontWeight = FontWeight.Bold,
                 color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -370,18 +382,20 @@ private fun KanbanStageTaskCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Quick Stage Transition Pills (Patch Ke-2 Policy-Aware)
+            // Quick Stage Transition Pills (Patch Ke-2 Policy-Aware + Patch Ke-12 Canceled)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (task.stage != Stage.DONE && isUnassigned) {
+                if (!task.stage.isTerminal && isUnassigned) {
                     QuickStageActionButton(
                         label = "Ambil Task",
                         icon = Icons.Rounded.AssignmentInd,
                         tint = PingDuluNavy,
                         onClick = onClaimTask,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("kanban_action_claim_${task.id}")
                     )
                 } else {
                     if (task.stage != Stage.BACKLOG) {
@@ -390,7 +404,9 @@ private fun KanbanStageTaskCard(
                             icon = Icons.Rounded.Schedule,
                             tint = extendedColors.pillBacklog,
                             onClick = { onMoveStage(Stage.BACKLOG) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("kanban_action_backlog_${task.id}")
                         )
                     }
                     if (task.stage != Stage.IN_PROGRESS) {
@@ -399,7 +415,9 @@ private fun KanbanStageTaskCard(
                             icon = Icons.Rounded.Handyman,
                             tint = extendedColors.pillInProgress,
                             onClick = onWorkTask,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("kanban_action_work_${task.id}")
                         )
                     }
                 }
@@ -409,7 +427,20 @@ private fun KanbanStageTaskCard(
                         icon = Icons.Rounded.CheckCircle,
                         tint = extendedColors.pillDone,
                         onClick = onCompleteTask,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("kanban_action_done_${task.id}")
+                    )
+                }
+                if (task.stage != Stage.CANCELED && canComplete) {
+                    QuickStageActionButton(
+                        label = "Batalkan",
+                        icon = Icons.Rounded.Close,
+                        tint = extendedColors.pillCanceled,
+                        onClick = { onMoveStage(Stage.CANCELED) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("kanban_action_cancel_${task.id}")
                     )
                 }
             }
@@ -433,7 +464,7 @@ private fun QuickStageActionButton(
         border = BorderStroke(1.dp, tint.copy(alpha = 0.40f))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -441,15 +472,16 @@ private fun QuickStageActionButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = tint,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(13.dp)
             )
             Text(
                 text = " $label",
-                fontSize = 11.sp,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

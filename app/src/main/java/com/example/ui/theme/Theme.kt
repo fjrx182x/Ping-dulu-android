@@ -33,6 +33,7 @@ data class PingDuluExtendedColors(
     val pillBacklog: Color,
     val pillInProgress: Color,
     val pillDone: Color,
+    val pillCanceled: Color,
     val priorityP1: BadgeColors,
     val priorityP2: BadgeColors,
     val priorityP3: BadgeColors,
@@ -62,6 +63,7 @@ data class PingDuluExtendedColors(
         Stage.BACKLOG -> pillBacklog
         Stage.IN_PROGRESS -> pillInProgress
         Stage.DONE -> pillDone
+        Stage.CANCELED -> pillCanceled
     }
 }
 
@@ -74,6 +76,7 @@ private val LightExtendedColors = PingDuluExtendedColors(
     pillBacklog = PillBacklogLilac,
     pillInProgress = PillProgressSky,
     pillDone = PillDoneMint,
+    pillCanceled = PillCanceledRose,
     priorityP1 = BadgeColors(
         container = P1Crimson.copy(alpha = 0.12f),
         content = P1CrimsonTextLight,
@@ -131,6 +134,7 @@ private val DarkExtendedColors = PingDuluExtendedColors(
     pillBacklog = PillBacklogLilac,
     pillInProgress = PillProgressSky,
     pillDone = PillDoneMint,
+    pillCanceled = PillCanceledRose,
     priorityP1 = BadgeColors(
         container = P1Crimson.copy(alpha = 0.18f),
         content = P1CrimsonTextDark,

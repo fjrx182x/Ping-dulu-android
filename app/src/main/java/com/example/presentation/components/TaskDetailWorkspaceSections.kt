@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.data.remote.TrustedOriginGuard
 import com.example.domain.model.ActivityCategory
 import com.example.domain.model.DateEpochUtil
 import com.example.domain.model.SnoozeOption
@@ -444,12 +445,14 @@ private fun AttachmentThumbnailCard(
                 contentAlignment = Alignment.Center
             ) {
                 if (attachment.isImage && resolvedUrl.isNotBlank()) {
-                    val request = remember(resolvedUrl, authToken) {
+                    val request = remember(resolvedUrl, authToken, serverBaseUrl) {
                         ImageRequest.Builder(context)
                             .data(resolvedUrl)
                             .crossfade(true)
                             .apply {
-                                if (!authToken.isNullOrBlank()) {
+                                if (!authToken.isNullOrBlank() &&
+                                    TrustedOriginGuard.isAllowedForAuthHeader(resolvedUrl, serverBaseUrl)
+                                ) {
                                     addHeader("Authorization", "Bearer $authToken")
                                 }
                             }
@@ -1279,12 +1282,14 @@ internal fun AttachmentPreviewDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (attachment.isImage && resolvedUrl.isNotBlank()) {
-                    val request = remember(resolvedUrl, authToken) {
+                    val request = remember(resolvedUrl, authToken, serverBaseUrl) {
                         ImageRequest.Builder(context)
                             .data(resolvedUrl)
                             .crossfade(true)
                             .apply {
-                                if (!authToken.isNullOrBlank()) {
+                                if (!authToken.isNullOrBlank() &&
+                                    TrustedOriginGuard.isAllowedForAuthHeader(resolvedUrl, serverBaseUrl)
+                                ) {
                                     addHeader("Authorization", "Bearer $authToken")
                                 }
                             }
@@ -1320,7 +1325,65 @@ internal fun AttachmentPreviewDialog(
     )
 }
 
-internal fun createCameraTempPhotoUri(context: Context): Pair<Uri, String>? {
+internal data class CameraTempPhotoTarget(
+    val uri: Uri,
+    val fileName: String,
+    val tempFile: File
+)
+
+internal data class PreparedAttachmentPayload(
+    val fileName: String,
+    val mimeType: String,
+    val bytes: ByteArray
+)
+
+internal object AttachmentUploadValidator {
+    private val ALLOWED_MIME_TYPES = setOf(
+        "image/jpeg",
+        "image/jpg",
+        "image/png",
+        "image/webp",
+        "image/gif",
+        "image/heic",
+        "image/heif",
+        "application/pdf",
+        "text/plain",
+        "text/csv",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/zip"
+    )
+
+    private val ALLOWED_EXTENSIONS = setOf(
+        "jpg", "jpeg", "png", "webp", "gif", "heic", "heif",
+        "pdf", "txt", "csv", "doc", "docx", "xls", "xlsx", "zip"
+    )
+
+    fun isAllowedFile(mimeType: String?, fileName: String?): Boolean {
+        val cleanMime = mimeType?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        if (cleanMime.isNotEmpty() && cleanMime != "application/octet-stream") {
+            return cleanMime in ALLOWED_MIME_TYPES
+        }
+        val ext = fileName?.substringAfterLast('.', "")?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        return ext in ALLOWED_EXTENSIONS
+    }
+
+    fun sanitizeFileName(rawName: String?, fallbackName: String): String {
+        val candidate = rawName
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            ?.replace(Regex("[^A-Za-z0-9._\\- ]"), "_")
+            ?.trim()
+            ?.trim('.')
+            ?.take(120)
+            .orEmpty()
+        return candidate.ifBlank { fallbackName }
+    }
+}
+
+internal fun createCameraTempPhotoUri(context: Context): CameraTempPhotoTarget? {
     return runCatching {
         val photosDir = File(context.cacheDir, "field_photos").apply { mkdirs() }
         val fileName = "bukti_${System.currentTimeMillis()}.jpg"
@@ -1330,27 +1393,74 @@ internal fun createCameraTempPhotoUri(context: Context): Pair<Uri, String>? {
             "${context.packageName}.fileprovider",
             photoFile
         )
-        uri to fileName
+        CameraTempPhotoTarget(uri = uri, fileName = fileName, tempFile = photoFile)
     }.getOrNull()
 }
 
-internal fun readAttachmentPayloadFromUri(
+internal suspend fun prepareAttachmentPayloadFromUri(
     context: Context,
     uri: Uri,
     fallbackName: String = "lampiran_${System.currentTimeMillis()}"
-): Triple<String, String, ByteArray>? {
-    return runCatching {
+): Result<PreparedAttachmentPayload> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    runCatching {
         val resolver = context.contentResolver
-        val mimeType = resolver.getType(uri) ?: "application/octet-stream"
+        val rawMime = resolver.getType(uri) ?: "application/octet-stream"
         var displayName: String? = null
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        var reportedSize: Long = -1L
+        resolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null
+        )?.use { cursor ->
             if (cursor.moveToFirst()) {
-                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (idx >= 0) displayName = cursor.getString(idx)
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                    displayName = cursor.getString(nameIdx)
+                }
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    reportedSize = cursor.getLong(sizeIdx)
+                }
             }
         }
-        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-        val finalName = displayName?.takeIf { it.isNotBlank() } ?: fallbackName
-        Triple(finalName, mimeType, bytes)
-    }.getOrNull()
+
+        val safeName = AttachmentUploadValidator.sanitizeFileName(displayName, fallbackName)
+        if (!AttachmentUploadValidator.isAllowedFile(rawMime, safeName)) {
+            throw IllegalArgumentException(
+                "Tipe berkas tidak didukung. Gunakan foto (JPG/PNG/WEBP), PDF, dokumen Office, atau teks."
+            )
+        }
+        if (reportedSize > TaskDetailWorkspaceState.MAX_ATTACHMENT_BYTES) {
+            throw IllegalArgumentException("Ukuran berkas melebihi batas maksimal 10 MB.")
+        }
+
+        val inputStream = resolver.openInputStream(uri)
+            ?: throw IllegalStateException("Tidak dapat membuka berkas yang dipilih.")
+
+        val output = java.io.ByteArrayOutputStream()
+        inputStream.use { stream ->
+            val buffer = ByteArray(16 * 1024)
+            var totalBytes = 0L
+            while (true) {
+                val read = stream.read(buffer)
+                if (read == -1) break
+                totalBytes += read
+                if (totalBytes > TaskDetailWorkspaceState.MAX_ATTACHMENT_BYTES) {
+                    throw IllegalArgumentException("Ukuran berkas melebihi batas maksimal 10 MB.")
+                }
+                output.write(buffer, 0, read)
+            }
+        }
+        val bytes = output.toByteArray()
+        if (bytes.isEmpty()) {
+            throw IllegalArgumentException("Berkas kosong tidak dapat diunggah.")
+        }
+        PreparedAttachmentPayload(
+            fileName = safeName,
+            mimeType = rawMime,
+            bytes = bytes
+        )
+    }
 }

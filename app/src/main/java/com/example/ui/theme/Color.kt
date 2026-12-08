@@ -25,6 +25,7 @@ val HeroNavyGradient: Brush = Brush.linearGradient(
 val PillBacklogLilac = Color(0xFF9B9AE1)
 val PillProgressSky = Color(0xFF6DA7E8)
 val PillDoneMint = Color(0xFF52C58F)
+val PillCanceledRose = Color(0xFFF87171)
 
 // Priority Tokens (Outdoor-Proof High Contrast)
 val P1Crimson = Color(0xFFEF4444)

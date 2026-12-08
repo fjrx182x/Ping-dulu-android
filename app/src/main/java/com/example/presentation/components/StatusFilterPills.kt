@@ -108,12 +108,14 @@ fun StatusFilterPillRow(
                     StatusFilter.BACKLOG -> counts.backlog
                     StatusFilter.IN_PROGRESS -> counts.inProgress
                     StatusFilter.DONE -> counts.done
+                    StatusFilter.CANCELED -> counts.canceled
                 }
                 val dotColor: Color? = when (filter) {
                     StatusFilter.ALL -> null
                     StatusFilter.BACKLOG -> extendedColors.pillBacklog
                     StatusFilter.IN_PROGRESS -> extendedColors.pillInProgress
                     StatusFilter.DONE -> extendedColors.pillDone
+                    StatusFilter.CANCELED -> extendedColors.pillCanceled
                 }
                 StatusFilterChip(
                     label = "${filter.label} ($count)",

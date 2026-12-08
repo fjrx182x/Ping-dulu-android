@@ -49,6 +49,7 @@ fun UserAvatar(
     isActive: Boolean = true,
     showActiveBadge: Boolean = false,
     serverBaseUrl: String = PingDuluApiService.FIXED_BASE_URL,
+    previewModel: Any? = null,
     fallbackColor: Color? = null,
     ringColor: Color = MaterialTheme.colorScheme.surface,
     ringWidth: Dp = 1.5.dp
@@ -56,7 +57,8 @@ fun UserAvatar(
     val resolvedUrl = remember(serverBaseUrl, avatarUrl) {
         resolveAvatarUrl(serverBaseUrl, avatarUrl)
     }
-    var imageFailed by remember(resolvedUrl) { mutableStateOf(false) }
+    val activeModel: Any? = previewModel ?: resolvedUrl
+    var imageFailed by remember(activeModel) { mutableStateOf(false) }
     val initial = remember(displayName) {
         displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "U"
     }
@@ -68,7 +70,7 @@ fun UserAvatar(
             .semantics { contentDescription = "Foto $displayName" },
         contentAlignment = Alignment.Center
     ) {
-        if (!resolvedUrl.isNullOrBlank() && !imageFailed) {
+        if (activeModel != null && activeModel.toString().isNotBlank() && !imageFailed) {
             // Render initial underneath while Coil fetches, so there is never an empty flash
             InitialAvatarFill(
                 initial = initial,
@@ -79,7 +81,7 @@ fun UserAvatar(
             )
             AsyncImage(
                 model = ImageRequest.Builder(context)
-                    .data(resolvedUrl)
+                    .data(activeModel)
                     .crossfade(true)
                     .build(),
                 contentDescription = "Foto $displayName",

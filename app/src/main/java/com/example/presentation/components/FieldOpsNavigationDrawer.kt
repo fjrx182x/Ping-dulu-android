@@ -66,6 +66,7 @@ import com.example.domain.model.Priority
 import com.example.domain.model.Stage
 import com.example.domain.model.Task
 import com.example.domain.model.TicketCategory
+import com.example.domain.model.formatRoleDisplayName
 import com.example.presentation.schedule.ScheduleUiState
 import com.example.ui.theme.AvatarEmerald
 import com.example.ui.theme.HeroNavyGradient
@@ -89,11 +90,12 @@ fun FieldOpsDrawerSheet(
     onOpenToolkit: (FieldToolkitTab) -> Unit,
     onOpenTask: (Long) -> Unit,
     onTriggerSync: () -> Unit,
+    onOpenProfile: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val activeCount = uiState.allTasks.count { it.stage != Stage.DONE }
+    val activeCount = uiState.allTasks.count { !it.stage.isTerminal }
     val p1Count = uiState.allTasks.count {
-        it.priority == Priority.P1_CRITICAL && it.stage != Stage.DONE
+        it.priority == Priority.P1_CRITICAL && !it.stage.isTerminal
     }
     val doneCount = uiState.allTasks.count { it.stage == Stage.DONE }
 
@@ -115,11 +117,16 @@ fun FieldOpsDrawerSheet(
             DrawerProfileShiftHeader(
                 technicianName = uiState.technicianName,
                 technicianRole = uiState.technicianRole,
+                avatarUrl = uiState.technicianAvatarUrl,
+                departmentDisplay = uiState.technicianDepartmentDisplay,
+                isUserActive = uiState.technicianIsActive,
+                serverBaseUrl = uiState.serverBaseUrl,
                 shiftStatus = uiState.shiftStatus,
                 activeCount = activeCount,
                 p1Count = p1Count,
                 doneCount = doneCount,
-                onSelectShiftStatus = onSelectShiftStatus
+                onSelectShiftStatus = onSelectShiftStatus,
+                onOpenProfile = onOpenProfile
             )
 
             Column(
@@ -184,13 +191,17 @@ fun FieldOpsDrawerSheet(
 private fun DrawerProfileShiftHeader(
     technicianName: String,
     technicianRole: String,
+    avatarUrl: String?,
+    departmentDisplay: String?,
+    isUserActive: Boolean,
+    serverBaseUrl: String,
     shiftStatus: ShiftStatus,
     activeCount: Int,
     p1Count: Int,
     doneCount: Int,
-    onSelectShiftStatus: (ShiftStatus) -> Unit
+    onSelectShiftStatus: (ShiftStatus) -> Unit,
+    onOpenProfile: () -> Unit
 ) {
-    val initial = technicianName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "F"
     val shiftDotColor = when (shiftStatus) {
         ShiftStatus.ON_DUTY -> StopwatchMint
         ShiftStatus.STANDBY -> P2Amber
@@ -205,52 +216,86 @@ private fun DrawerProfileShiftHeader(
             .padding(horizontal = 18.dp, vertical = 18.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            // Identity Row
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            // Identity Row (synced with real avatar, role, department/sub-department, clickable to open Profile)
+            Surface(
+                onClick = onOpenProfile,
+                shape = RoundedCornerShape(14.dp),
+                color = Color.White.copy(alpha = 0.08f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("drawer_profile_header_card")
             ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(AvatarEmerald)
-                        .border(2.dp, Color.White.copy(alpha = 0.35f), CircleShape),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = initial,
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold
+                    UserAvatar(
+                        avatarUrl = avatarUrl,
+                        displayName = technicianName,
+                        size = 48.dp,
+                        isActive = isUserActive,
+                        showActiveBadge = true,
+                        serverBaseUrl = serverBaseUrl,
+                        ringColor = Color.White.copy(alpha = 0.55f),
+                        ringWidth = 2.dp
                     )
-                }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = technicianName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(shiftDotColor)
-                        )
                         Text(
-                            text = "${technicianRole.uppercase()} · ${shiftStatus.label}",
+                            text = technicianName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("drawer_profile_name")
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(shiftDotColor)
+                            )
+                            Text(
+                                text = "${formatRoleDisplayName(technicianRole)} · ${shiftStatus.label}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.88f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = departmentDisplay ?: "Departemen & Bagian belum diatur",
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = 0.85f)
+                            fontWeight = FontWeight.Medium,
+                            color = if (departmentDisplay != null) {
+                                StopwatchMint
+                            } else {
+                                Color.White.copy(alpha = 0.65f)
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("drawer_profile_department")
                         )
                     }
+
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Buka detail profil teknisi",
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 

@@ -50,7 +50,7 @@ object ActiveTaskLimitPolicy {
         excludeTaskId: Long? = null
     ): Int {
         val activeTasks = allTasks.filter { task ->
-            task.stage != Stage.DONE && (excludeTaskId == null || task.id != excludeTaskId)
+            !task.stage.isTerminal && (excludeTaskId == null || task.id != excludeTaskId)
         }
         if (userId <= 0L && userName.isBlank()) {
             return activeTasks.size
@@ -79,7 +79,7 @@ object ActiveTaskLimitPolicy {
     ): ActiveTaskLimitWarning? {
         val targetTask = allTasks.firstOrNull { it.id == targetTaskId }
         if (targetTask != null &&
-            targetTask.stage != Stage.DONE &&
+            !targetTask.stage.isTerminal &&
             TaskPolicyHelper.isCurrentUserAssigned(targetTask, currentUserId, currentUserName)
         ) {
             return null

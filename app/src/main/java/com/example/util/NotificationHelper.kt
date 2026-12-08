@@ -51,7 +51,7 @@ class NotificationHelper(
             vibrationPattern = VIBRATION_PATTERN
             enableLights(true)
             setSound(soundUri, audioAttributes)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 
         manager.createNotificationChannel(channel)
@@ -89,6 +89,13 @@ class NotificationHelper(
 
         val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
+        val redactedLockscreenNotification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_pingdulu)
+            .setContentTitle(NOTIFICATION_TITLE)
+            .setContentText("Buka kunci perangkat untuk melihat detail tiket.")
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .build()
+
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_pingdulu)
             .setContentTitle(NOTIFICATION_TITLE)
@@ -101,7 +108,8 @@ class NotificationHelper(
             .setSound(soundUri)
             .setVibrate(VIBRATION_PATTERN)
             .setAutoCancel(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(redactedLockscreenNotification)
             .setContentIntent(pendingIntent)
             .build()
 

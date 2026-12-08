@@ -381,6 +381,9 @@ private class AntiVanishFakeApiService : PingDuluApiService {
     override suspend fun uploadUserAvatar(userId: Long, file: MultipartBody.Part): Response<com.example.data.remote.dto.AvatarUploadResponseDto> = error("unused")
     override suspend fun deleteUserAvatar(userId: Long): Response<com.example.data.remote.dto.UserMutationResponseDto> = error("unused")
     override suspend fun updateUserProfile(userId: Long, request: com.example.data.remote.dto.UpdateUserRequestDto): Response<com.example.data.remote.dto.UserMutationResponseDto> = error("unused")
+    override suspend fun getIndividualWorklog(month: String?): Response<com.example.data.remote.dto.WorklogResponseDto> = error("unused")
+    override suspend fun logout(): Response<ResponseBody> = Response.success(ResponseBody.create(null, "{}"))
+    override suspend fun createWorklogPrintToken(body: com.example.data.remote.dto.WorklogPrintTokenRequestDto): Response<com.example.data.remote.dto.WorklogPrintTokenResponseDto> = error("unused")
 }
 
 private class AntiVanishViewModelFakeRepo(initial: List<Task>) : TaskRepository {

@@ -1,5 +1,6 @@
 package com.example.domain.tools
 
+import com.example.data.remote.TrustedOriginGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -744,6 +745,8 @@ object SpeedTestRecordsClient {
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .writeTimeout(6, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -879,11 +882,12 @@ object SpeedTestRecordsClient {
             put("notes", taggedNotes)
         }.toString()
 
+        val targetUrl = "$base/api/speedtest/records"
         val reqBuilder = Request.Builder()
-            .url("$base/api/speedtest/records")
+            .url(targetUrl)
             .header("User-Agent", "PingDulu-Android-FieldOps")
             .post(payload.toRequestBody(JSON_MEDIA))
-        if (!authToken.isNullOrBlank()) {
+        if (!authToken.isNullOrBlank() && TrustedOriginGuard.isAllowedForAuthHeader(targetUrl)) {
             reqBuilder.header("Authorization", "Bearer ${authToken.trim()}")
         }
         val call = client.newCall(reqBuilder.build())
@@ -918,12 +922,13 @@ object SpeedTestRecordsClient {
         if (base.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Alamat server PingDulu tidak valid."))
         }
+        val targetUrl = "$base/api/speedtest/records"
         val reqBuilder = Request.Builder()
-            .url("$base/api/speedtest/records")
+            .url(targetUrl)
             .header("User-Agent", "PingDulu-Android-FieldOps")
             .header("Accept", "application/json")
             .get()
-        if (!authToken.isNullOrBlank()) {
+        if (!authToken.isNullOrBlank() && TrustedOriginGuard.isAllowedForAuthHeader(targetUrl)) {
             reqBuilder.header("Authorization", "Bearer ${authToken.trim()}")
         }
         val call = client.newCall(reqBuilder.build())

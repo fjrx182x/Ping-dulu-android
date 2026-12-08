@@ -582,9 +582,9 @@ private fun CalendarDayCell(
 
     val taskDotColor = when {
         tasks.isEmpty() -> null
-        tasks.any { it.priority == Priority.P1_CRITICAL && it.stage != Stage.DONE } -> P1Crimson
-        tasks.any { it.priority == Priority.P2_HIGH && it.stage != Stage.DONE } -> P2Amber
-        tasks.all { it.stage == Stage.DONE } -> PillDoneMint
+        tasks.any { it.priority == Priority.P1_CRITICAL && !it.stage.isTerminal } -> P1Crimson
+        tasks.any { it.priority == Priority.P2_HIGH && !it.stage.isTerminal } -> P2Amber
+        tasks.all { it.stage.isTerminal } -> PillDoneMint
         else -> if (isSelected) Color.White else PingDuluNavy
     }
 

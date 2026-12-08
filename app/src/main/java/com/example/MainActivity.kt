@@ -54,13 +54,15 @@ import com.example.presentation.components.TaskDetailBottomSheet
 import com.example.presentation.kanban.KanbanBoardScreen
 import com.example.presentation.login.LoginScreen
 import com.example.presentation.login.SessionLoadingSplash
-import com.example.presentation.profile.ProfileScreen
+import com.example.presentation.profile.ProfileDetailBottomSheet
 import com.example.presentation.schedule.ScheduleScreen
 import com.example.presentation.schedule.ScheduleUiState
 import com.example.presentation.schedule.ScheduleViewModel
 import com.example.presentation.schedule.ScheduleViewModelFactory
 import com.example.presentation.settings.SettingsSyncScreen
 import com.example.presentation.spk.SpkHistoryScreen
+import com.example.presentation.worklog.WorklogPreviewBottomSheet
+import com.example.presentation.worklog.WorklogPrintHelper
 import com.example.ui.theme.PingDuluFieldOpsTheme
 import com.example.util.NotificationHelper
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,7 +79,8 @@ class MainActivity : ComponentActivity() {
             appPreferences = appContainer.appPreferences,
             sseEventClient = appContainer.sseEventClient,
             notificationDispatcher = appContainer.notificationHelper,
-            connectivityMonitor = appContainer.connectivityMonitor
+            connectivityMonitor = appContainer.connectivityMonitor,
+            worklogRepository = appContainer.worklogRepository
         )
     }
 
@@ -155,6 +158,11 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         scheduleViewModel.onAppBackgrounded()
     }
+
+    override fun onDestroy() {
+        WorklogPrintHelper.release()
+        super.onDestroy()
+    }
 }
 
 @Composable
@@ -167,12 +175,14 @@ private fun PingDuluAppRoot(
     val coroutineScope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val detailWorkspaceState by viewModel.detailWorkspaceState.collectAsStateWithLifecycle()
+    val worklogUiState by viewModel.worklogUiState.collectAsStateWithLifecycle()
     var currentDestination by rememberSaveable { mutableStateOf(AppDestination.AGENDA) }
     var showSpkHistoryFromSettings by rememberSaveable { mutableStateOf(false) }
     var showProfileScreen by rememberSaveable { mutableStateOf(false) }
     var showQuickAddSheet by rememberSaveable { mutableStateOf(false) }
     var activeToolkitTab by rememberSaveable { mutableStateOf<FieldToolkitTab?>(null) }
     var hasPromptedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    var isPreparingWorklogAction by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -260,6 +270,12 @@ private fun PingDuluAppRoot(
                         drawerState.close()
                         viewModel.triggerSync()
                     }
+                },
+                onOpenProfile = {
+                    coroutineScope.launch {
+                        drawerState.close()
+                        showProfileScreen = true
+                    }
                 }
             )
         }
@@ -320,7 +336,11 @@ private fun PingDuluAppRoot(
                                     onMarkAllNotificationsRead = viewModel::markAllNotificationsRead,
                                     onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
                                     onResetDrawerFilters = viewModel::resetDrawerFilters,
-                                    onOpenProfile = { showProfileScreen = true }
+                                    onOpenProfile = { showProfileScreen = true },
+                                    onOpenSettings = {
+                                        showSpkHistoryFromSettings = false
+                                        currentDestination = AppDestination.SETTINGS
+                                    }
                                 )
                             }
 
@@ -359,7 +379,29 @@ private fun PingDuluAppRoot(
                                         onLogout = viewModel::logoutFromServer,
                                         onToggleTheme = viewModel::toggleTheme,
                                         onOpenSpkHistory = { showSpkHistoryFromSettings = true },
-                                        onOpenProfile = { showProfileScreen = true }
+                                        onOpenProfile = { showProfileScreen = true },
+                                        onShiftWorklogMonth = viewModel::shiftWorklogMonth,
+                                        onPreviewWorklog = viewModel::openWorklogPreview,
+                                        onPrintWorklog = {
+                                            if (!isPreparingWorklogAction) {
+                                                val monthKey = uiState.selectedWorklogMonth
+                                                coroutineScope.launch {
+                                                    isPreparingWorklogAction = true
+                                                    try {
+                                                        val printToken = viewModel.prepareWorklogPrintToken(monthKey)
+                                                        WorklogPrintHelper.printWorklog(
+                                                            context = context,
+                                                            serverBaseUrl = uiState.serverBaseUrl,
+                                                            month = monthKey,
+                                                            token = uiState.authToken.orEmpty(),
+                                                            shortLivedPrintToken = printToken
+                                                        )
+                                                    } finally {
+                                                        isPreparingWorklogAction = false
+                                                    }
+                                                }
+                                            }
+                                        }
                                     )
                                 }
                             }
@@ -369,20 +411,85 @@ private fun PingDuluAppRoot(
             }
 
             if (showProfileScreen) {
-                ProfileScreen(
+                ProfileDetailBottomSheet(
                     uiState = uiState,
-                    onBackClick = { showProfileScreen = false },
+                    onDismissRequest = { showProfileScreen = false },
                     onRefreshProfile = viewModel::refreshMyProfile,
-                    onPickAvatarUri = { uri -> viewModel.uploadMyAvatar(context, uri) },
                     onDeleteAvatar = viewModel::deleteMyAvatar,
-                    onUpdateProfile = { newName, newPassword, onSuccess ->
-                        viewModel.updateMyProfile(
-                            displayName = newName,
-                            password = newPassword,
+                    onSaveProfileEdits = { displayName, dept, subDept, newPassword, stagedUri, onSuccess ->
+                        viewModel.saveProfileEdits(
+                            context = context,
+                            displayName = displayName,
+                            department = dept,
+                            subDepartment = subDept,
+                            newPassword = newPassword,
+                            stagedAvatarUri = stagedUri,
                             onSuccess = onSuccess
                         )
                     },
+                    onOpenSettings = {
+                        showProfileScreen = false
+                        showSpkHistoryFromSettings = false
+                        currentDestination = AppDestination.SETTINGS
+                    },
+                    onLogout = {
+                        showProfileScreen = false
+                        viewModel.logoutFromServer()
+                    },
                     onClearProfileError = viewModel::clearProfileError
+                )
+            }
+
+            if (worklogUiState.isPreviewVisible) {
+                WorklogPreviewBottomSheet(
+                    worklog = worklogUiState.data,
+                    isLoading = worklogUiState.isLoading,
+                    errorMessage = worklogUiState.errorMessage,
+                    serverBaseUrl = uiState.serverBaseUrl,
+                    fallbackAvatarUrl = uiState.technicianAvatarUrl,
+                    isPreparingAction = isPreparingWorklogAction,
+                    onDismiss = viewModel::dismissWorklogPreview,
+                    onRetry = viewModel::retryWorklogPreview,
+                    onPrintPdf = {
+                        if (!isPreparingWorklogAction) {
+                            val monthKey = worklogUiState.data?.month ?: uiState.selectedWorklogMonth
+                            coroutineScope.launch {
+                                isPreparingWorklogAction = true
+                                try {
+                                    val printToken = viewModel.prepareWorklogPrintToken(monthKey)
+                                    WorklogPrintHelper.printWorklog(
+                                        context = context,
+                                        serverBaseUrl = uiState.serverBaseUrl,
+                                        month = monthKey,
+                                        token = uiState.authToken.orEmpty(),
+                                        shortLivedPrintToken = printToken
+                                    )
+                                } finally {
+                                    isPreparingWorklogAction = false
+                                }
+                            }
+                        }
+                    },
+                    onOpenBrowser = {
+                        if (!isPreparingWorklogAction) {
+                            val monthKey = worklogUiState.data?.month ?: uiState.selectedWorklogMonth
+                            coroutineScope.launch {
+                                isPreparingWorklogAction = true
+                                try {
+                                    val printToken = viewModel.prepareWorklogPrintToken(monthKey)
+                                    WorklogPrintHelper.openWorklogInBrowser(
+                                        context = context,
+                                        serverBaseUrl = uiState.serverBaseUrl,
+                                        month = monthKey,
+                                        token = uiState.authToken.orEmpty(),
+                                        shortLivedPrintToken = printToken
+                                    )
+                                } finally {
+                                    isPreparingWorklogAction = false
+                                }
+                            }
+                        }
+                    }
                 )
             }
         }
@@ -419,7 +526,9 @@ private fun PingDuluAppRoot(
             onClaimTask = viewModel::claimTask,
             onDeleteTask = viewModel::deleteTask,
             onAddChecklistStep = viewModel::addChecklistStep,
-            onDelegateTechnicians = viewModel::delegateTechnicians
+            onDelegateTechnicians = viewModel::delegateTechnicians,
+            onUpdateTechnicalNotes = viewModel::updateTechnicalNotes,
+            onEditTaskDetails = viewModel::updateTaskDetails
         )
     }
 

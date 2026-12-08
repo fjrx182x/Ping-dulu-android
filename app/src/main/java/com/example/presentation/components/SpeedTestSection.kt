@@ -139,7 +139,7 @@ internal fun SpeedTestSection(
     val hasBearerToken = !authToken.isNullOrBlank()
 
     fun refreshServerHistory() {
-        val targetBase = serverInput.ifBlank { defaultBaseUrl }
+        val targetBase = defaultBaseUrl
         if (targetBase.isBlank()) return
         coroutineScope.launch {
             isLoadingRecords = true
@@ -289,7 +289,7 @@ internal fun SpeedTestSection(
     fun saveLatestRecordToServer() {
         val result = latestResult?.takeIf { it.isSuccess } ?: return
         if (isSavingRecord) return
-        val targetBase = serverInput.ifBlank { defaultBaseUrl }
+        val targetBase = defaultBaseUrl
         coroutineScope.launch {
             isSavingRecord = true
             saveRecordError = null

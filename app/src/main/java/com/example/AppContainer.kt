@@ -7,7 +7,9 @@ import com.example.data.remote.NetworkModule
 import com.example.data.remote.PingDuluApiService
 import com.example.data.remote.SseEventClient
 import com.example.data.repository.TaskRepositoryImpl
+import com.example.data.repository.WorklogRepositoryImpl
 import com.example.domain.repository.TaskRepository
+import com.example.domain.repository.WorklogRepository
 import com.example.util.AndroidNetworkConnectivityMonitor
 import com.example.util.ConnectivityMonitor
 import com.example.util.NotificationHelper
@@ -42,7 +44,13 @@ class AppContainer private constructor(appContext: Context) {
         taskDao = appDatabase.taskDao(),
         apiServiceProvider = ::resolveApiService,
         appPreferences = appPreferences,
-        database = appDatabase
+        database = appDatabase,
+        appContext = appContext
+    )
+
+    val worklogRepository: WorklogRepository = WorklogRepositoryImpl(
+        apiServiceProvider = ::resolveApiService,
+        taskDao = appDatabase.taskDao()
     )
 
     companion object {

@@ -25,6 +25,7 @@ enum class SseConnectionState {
 sealed interface SseEvent {
     data class StateChanged(val state: SseConnectionState) : SseEvent
     data class DataMessage(val eventType: String, val payload: String) : SseEvent
+    data class AuthError(val httpCode: Int) : SseEvent
 }
 
 open class SseEventClient(
@@ -57,10 +58,15 @@ open class SseEventClient(
                 call.cancel()
             }
             var connectedSuccessfully = false
+            var authRejected = false
             try {
                 call.execute().use { response ->
                     if (!response.isSuccessful) {
                         emit(SseEvent.StateChanged(SseConnectionState.OFFLINE))
+                        if (response.code == 401 || response.code == 403) {
+                            authRejected = true
+                            emit(SseEvent.AuthError(response.code))
+                        }
                     } else {
                         connectedSuccessfully = true
                         currentDelay = reconnectDelayMillis.coerceAtLeast(1_000L)
@@ -119,6 +125,9 @@ open class SseEventClient(
                 cancelHandle.dispose()
             }
 
+            if (authRejected) {
+                break
+            }
             if (currentCoroutineContext().isActive) {
                 delay(currentDelay)
                 if (!connectedSuccessfully) {
@@ -183,6 +192,39 @@ open class SseEventClient(
                     ?.trim()
                     ?.lowercase(Locale.ROOT)
                 if (matchedToken != null && matchedToken in NOISE_TOKENS) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private val USER_CHANGED_TOKENS = setOf(
+            "user:changed",
+            "user:updated",
+            "user:avatar",
+            "users:changed",
+            "profile:changed",
+            "profile:updated"
+        )
+
+        /**
+         * Patch Ke-10: Returns true when an SSE message signals a user profile / avatar / status
+         * change (e.g. `event: user:changed` or `{"type":"user:changed",...}`), triggering a live
+         * `GET /api/auth/me` + technician catalog refresh so the TopBar avatar updates in realtime.
+         */
+        fun isUserChangedEvent(eventType: String, payload: String): Boolean {
+            val normalizedType = eventType.trim().lowercase(Locale.ROOT)
+            if (normalizedType in USER_CHANGED_TOKENS || normalizedType.startsWith("user:")) {
+                return true
+            }
+            val trimmedPayload = payload.trim()
+            if (trimmedPayload.startsWith("{")) {
+                val matchedToken = JSON_TYPE_REGEX.find(trimmedPayload)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.trim()
+                    ?.lowercase(Locale.ROOT)
+                if (matchedToken != null && (matchedToken in USER_CHANGED_TOKENS || matchedToken.startsWith("user:"))) {
                     return true
                 }
             }

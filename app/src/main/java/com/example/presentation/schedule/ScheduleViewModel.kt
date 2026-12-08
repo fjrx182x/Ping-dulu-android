@@ -29,8 +29,11 @@ import com.example.domain.model.Stage
 import com.example.domain.model.Task
 import com.example.domain.model.TaskDetailWorkspaceState
 import com.example.domain.model.TicketCategory
+import com.example.domain.model.WorklogPeriodUtil
+import com.example.domain.model.WorklogUiState
 import com.example.domain.repository.SyncResult
 import com.example.domain.repository.TaskRepository
+import com.example.domain.repository.WorklogRepository
 import com.example.util.AvatarUploadHelper
 import com.example.util.ConnectivityMonitor
 import com.example.util.TaskNotificationDispatcher
@@ -64,7 +67,8 @@ class ScheduleViewModel(
     private val initialUserIdForTesting: Long = 0L,
     private val initialTechnicianNameForTesting: String = "Fajar",
     private val initialTechnicianRoleForTesting: String = "admin",
-    private val clockMillisProvider: () -> Long = { System.currentTimeMillis() }
+    private val clockMillisProvider: () -> Long = { System.currentTimeMillis() },
+    private val worklogRepository: WorklogRepository? = null
 ) : ViewModel() {
 
     private val initialTodayEpochDay: Long = baseEpochDayProvider()
@@ -107,6 +111,7 @@ class ScheduleViewModel(
     private var tickerJob: Job? = null
     private var sseJob: Job? = null
     private var sseRefreshJob: Job? = null
+    private var sseProfileRefreshJob: Job? = null
     private var connectivityJob: Job? = null
     private var autoPushJob: Job? = null
     private var fallbackPollingJob: Job? = null
@@ -127,6 +132,12 @@ class ScheduleViewModel(
     private val holidaysByEpochDayFlow = MutableStateFlow<Map<Long, NationalHoliday>>(
         IndonesianHolidayCatalog.holidaysForYear(initialYearMonth.first).associateBy { it.epochDay }
     )
+    private val selectedWorklogMonthFlow = MutableStateFlow(
+        WorklogPeriodUtil.formatYearMonthKey(initialYearMonth.first, initialYearMonth.second)
+    )
+    private val worklogUiStateFlow = MutableStateFlow(WorklogUiState())
+    val worklogUiState: StateFlow<WorklogUiState> = worklogUiStateFlow.asStateFlow()
+    private var worklogFetchJob: Job? = null
     private var calendarFetchJob: Job? = null
 
     private data class CalendarControlBundle(
@@ -134,21 +145,24 @@ class ScheduleViewModel(
         val month: Int,
         val selectedEpochDay: Long,
         val isLoading: Boolean,
-        val holidaysByEpochDay: Map<Long, NationalHoliday>
+        val holidaysByEpochDay: Map<Long, NationalHoliday>,
+        val selectedWorklogMonth: String
     )
 
     private val calendarControlFlow = combine(
         calendarYearMonthFlow,
         calendarSelectedEpochDayFlow,
         isLoadingCalendarFlow,
-        holidaysByEpochDayFlow
-    ) { (year, month), selectedDay, loading, holidays ->
+        holidaysByEpochDayFlow,
+        selectedWorklogMonthFlow
+    ) { (year, month), selectedDay, loading, holidays, worklogMonth ->
         CalendarControlBundle(
             year = year,
             month = month,
             selectedEpochDay = selectedDay,
             isLoading = loading,
-            holidaysByEpochDay = holidays
+            holidaysByEpochDay = holidays,
+            selectedWorklogMonth = worklogMonth
         )
     }
 
@@ -162,7 +176,11 @@ class ScheduleViewModel(
             ?: MutableStateFlow(
                 LoadedSession(
                     isLoaded = true,
-                    prefs = UserSessionPrefs(userId = initialUserIdForTesting)
+                    prefs = UserSessionPrefs(
+                        userId = initialUserIdForTesting,
+                        technicianName = initialTechnicianNameForTesting,
+                        technicianRole = initialTechnicianRoleForTesting
+                    )
                 )
             ))
             .stateIn(
@@ -413,7 +431,7 @@ class ScheduleViewModel(
         val dayTasks = scopedTasks.filter { task ->
             if (controls.selectedEpochDay == currentBaseEpochDay) {
                 task.scheduledDateEpochDay == currentBaseEpochDay ||
-                    (task.scheduledDateEpochDay < currentBaseEpochDay && task.stage != Stage.DONE)
+                    (task.scheduledDateEpochDay < currentBaseEpochDay && !task.stage.isTerminal)
             } else {
                 task.scheduledDateEpochDay == controls.selectedEpochDay
             }
@@ -430,7 +448,8 @@ class ScheduleViewModel(
             all = dayTasks.size,
             backlog = dayTasks.count { it.stage == Stage.BACKLOG },
             inProgress = dayTasks.count { it.stage == Stage.IN_PROGRESS },
-            done = dayTasks.count { it.stage == Stage.DONE }
+            done = dayTasks.count { it.stage == Stage.DONE },
+            canceled = dayTasks.count { it.stage == Stage.CANCELED }
         )
 
         val filtered = when (controls.statusFilter) {
@@ -438,6 +457,7 @@ class ScheduleViewModel(
             StatusFilter.BACKLOG -> dayTasks.filter { it.stage == Stage.BACKLOG }
             StatusFilter.IN_PROGRESS -> dayTasks.filter { it.stage == Stage.IN_PROGRESS }
             StatusFilter.DONE -> dayTasks.filter { it.stage == Stage.DONE }
+            StatusFilter.CANCELED -> dayTasks.filter { it.stage == Stage.CANCELED }
         }
 
         val unsyncedTasks = allTasks
@@ -532,7 +552,8 @@ class ScheduleViewModel(
             calendarYear = calendarBundle.year,
             calendarMonth = calendarBundle.month,
             calendarSelectedEpochDay = calendarBundle.selectedEpochDay,
-            isLoadingCalendar = calendarBundle.isLoading
+            isLoadingCalendar = calendarBundle.isLoading,
+            selectedWorklogMonth = calendarBundle.selectedWorklogMonth
         )
     }.stateIn(
         scope = viewModelScope,
@@ -550,7 +571,11 @@ class ScheduleViewModel(
                 .associateBy { it.epochDay },
             calendarYear = initialYearMonth.first,
             calendarMonth = initialYearMonth.second,
-            calendarSelectedEpochDay = initialTodayEpochDay
+            calendarSelectedEpochDay = initialTodayEpochDay,
+            selectedWorklogMonth = WorklogPeriodUtil.formatYearMonthKey(
+                initialYearMonth.first,
+                initialYearMonth.second
+            )
         )
     )
 
@@ -648,6 +673,112 @@ class ScheduleViewModel(
         onCalendarMonthChanged(ym.first, ym.second)
     }
 
+    fun shiftWorklogMonth(deltaMonths: Int) {
+        val updated = WorklogPeriodUtil.shiftMonth(selectedWorklogMonthFlow.value, deltaMonths)
+        selectedWorklogMonthFlow.value = updated
+        if (worklogUiStateFlow.value.isPreviewVisible) {
+            fetchMonthlyWorklogInternal(updated)
+        }
+    }
+
+    fun selectWorklogMonth(monthKey: String) {
+        val (year, month) = WorklogPeriodUtil.parseYearMonthKey(monthKey)
+        val normalized = WorklogPeriodUtil.formatYearMonthKey(year, month)
+        selectedWorklogMonthFlow.value = normalized
+        if (worklogUiStateFlow.value.isPreviewVisible) {
+            fetchMonthlyWorklogInternal(normalized)
+        }
+    }
+
+    fun openWorklogPreview() {
+        val targetMonth = selectedWorklogMonthFlow.value
+        worklogUiStateFlow.value = worklogUiStateFlow.value.copy(
+            isPreviewVisible = true,
+            isLoading = true,
+            errorMessage = null
+        )
+        fetchMonthlyWorklogInternal(targetMonth)
+    }
+
+    fun retryWorklogPreview() {
+        fetchMonthlyWorklogInternal(selectedWorklogMonthFlow.value)
+    }
+
+    fun dismissWorklogPreview() {
+        worklogFetchJob?.cancel()
+        worklogUiStateFlow.value = worklogUiStateFlow.value.copy(
+            isPreviewVisible = false,
+            isLoading = false
+        )
+    }
+
+    private fun fetchMonthlyWorklogInternal(month: String) {
+        worklogFetchJob?.cancel()
+        val repo = worklogRepository
+        if (repo == null) {
+            worklogUiStateFlow.value = WorklogUiState(
+                isPreviewVisible = true,
+                isLoading = false,
+                data = null,
+                errorMessage = "Layanan worklog belum terhubung."
+            )
+            return
+        }
+        worklogFetchJob = viewModelScope.launch {
+            val currentData = worklogUiStateFlow.value.data
+            worklogUiStateFlow.value = worklogUiStateFlow.value.copy(
+                isPreviewVisible = true,
+                isLoading = true,
+                data = if (currentData?.month == month) currentData else null,
+                errorMessage = null
+            )
+            if (isNetworkOnlineFlow.value && !isSyncingFlow.value) {
+                val hasUnsynced = runCatching { repository.observeUnsyncedCount().first() }.getOrDefault(0) > 0
+                if (hasUnsynced) {
+                    runCatching { repository.refreshTasksFromServer() }
+                } else {
+                    runCatching { repository.pullTasksFromServerOnly() }
+                }
+            }
+            val result = repo.getMonthlyWorklog(month)
+            result.fold(
+                onSuccess = { data ->
+                    worklogUiStateFlow.value = WorklogUiState(
+                        isPreviewVisible = true,
+                        isLoading = false,
+                        data = data,
+                        errorMessage = null
+                    )
+                },
+                onFailure = { err ->
+                    if (err is AccountDeactivatedException) {
+                        dismissWorklogPreview()
+                        handleAccountDeactivated(err.message ?: DEACTIVATED_ACCOUNT_MESSAGE)
+                    } else {
+                        worklogUiStateFlow.value = worklogUiStateFlow.value.copy(
+                            isPreviewVisible = true,
+                            isLoading = false,
+                            errorMessage = err.localizedMessage
+                                ?: "Gagal mengambil data worklog bulanan dari server."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    suspend fun prepareWorklogPrintToken(month: String): String? {
+        val hasUnsynced = runCatching { repository.observeUnsyncedCount().first() }.getOrDefault(0) > 0
+        if (hasUnsynced && isNetworkOnlineFlow.value && !isSyncingFlow.value) {
+            runCatching { repository.refreshTasksFromServer() }
+        }
+        return worklogRepository?.requestShortLivedPrintToken(month)
+    }
+
+    suspend fun resolveWorklogPrintToken(month: String): String? {
+        return worklogRepository?.requestShortLivedPrintToken(month)
+    }
+
     private fun normalizeYearMonth(year: Int, month: Int): Pair<Int, Int> {
         var y = year
         var m = month
@@ -685,6 +816,7 @@ class ScheduleViewModel(
             }.distinctUntilChanged().collectLatest { shouldStream ->
                 if (!shouldStream) {
                     sseRefreshJob?.cancel()
+                    sseProfileRefreshJob?.cancel()
                     sseStateFlow.value = SseConnectionState.OFFLINE
                     return@collectLatest
                 }
@@ -696,8 +828,13 @@ class ScheduleViewModel(
                             sseStateFlow.value = event.state
                         }
                         is SseEvent.DataMessage -> {
-                            // Ignore keep-alive / heartbeat / handshake banners and immediate self-mutation echoes
+                            // Ignore keep-alive / heartbeat / handshake banners
                             if (SseEventClient.isNoiseOrHeartbeatEvent(event.eventType, event.payload)) {
+                                return@collect
+                            }
+                            // Patch Ke-10: Realtime profile/avatar/deactivation sync on SSE user:changed
+                            if (SseEventClient.isUserChangedEvent(event.eventType, event.payload)) {
+                                scheduleDebouncedProfileAndCatalogRefresh()
                                 return@collect
                             }
                             if (isRecentLocalMutationEcho()) {
@@ -707,9 +844,41 @@ class ScheduleViewModel(
                             // NEVER pushes unsynced local rows, eliminating SSE echo flooding loops.
                             scheduleDebouncedSsePull()
                         }
+                        is SseEvent.AuthError -> {
+                            sseStateFlow.value = SseConnectionState.OFFLINE
+                            if (event.httpCode == 401 || event.httpCode == 403) {
+                                viewModelScope.launch {
+                                    verifySessionAfterSseAuthError(event.httpCode)
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun verifySessionAfterSseAuthError(httpCode: Int) {
+        val result = repository.refreshMyProfile()
+        result.onFailure { err ->
+            when {
+                err is AccountDeactivatedException -> {
+                    handleAccountDeactivated(err.message ?: DEACTIVATED_ACCOUNT_MESSAGE)
+                }
+                httpCode == 401 || err.message?.contains("401") == true -> {
+                    handleAccountDeactivated("Sesi login Anda telah berakhir. Silakan login kembali.")
+                }
+            }
+        }
+    }
+
+    private fun scheduleDebouncedProfileAndCatalogRefresh() {
+        sseProfileRefreshJob?.cancel()
+        sseProfileRefreshJob = viewModelScope.launch {
+            delay(SSE_PROFILE_DEBOUNCE_MILLIS)
+            if (!isActive) return@launch
+            refreshMyProfileInternal()
+            runCatching { repository.refreshCatalogsFromServer() }
         }
     }
 
@@ -844,7 +1013,7 @@ class ScheduleViewModel(
                     val isSelfCreated = pendingSelfCreatedTitles.contains(task.title.trim())
                     task.id !in knownAssignedTaskIds &&
                         !isSelfCreated &&
-                        task.stage != Stage.DONE
+                        !task.stage.isTerminal
                 }
 
                 knownAssignedTaskIds.addAll(assignedServerTasks.map { it.id })
@@ -907,12 +1076,14 @@ class ScheduleViewModel(
         calendarFetchJob?.cancel()
         sseJob?.cancel()
         sseRefreshJob?.cancel()
+        sseProfileRefreshJob?.cancel()
         connectivityJob?.cancel()
         autoPushJob?.cancel()
         fallbackPollingJob?.cancel()
         delegationJob?.cancel()
         deepLinkJob?.cancel()
         detailWorkspaceJob?.cancel()
+        worklogFetchJob?.cancel()
     }
 
     fun onDaySelected(epochDay: Long) {
@@ -1250,6 +1421,87 @@ class ScheduleViewModel(
         }
     }
 
+    fun updateTechnicalNotes(taskId: Long, technicalNotes: String) {
+        val cleanNotes = technicalNotes.trim()
+        viewModelScope.launch {
+            markLocalMutationForEchoSuppression()
+            detailWorkspaceFlow.value = detailWorkspaceFlow.value.copy(isUpdatingAction = true)
+            val result = repository.updateTechnicalNotes(taskId, cleanNotes)
+            detailWorkspaceFlow.value = detailWorkspaceFlow.value.copy(isUpdatingAction = false)
+            result.fold(
+                onSuccess = {
+                    syncMessageFlow.value = if (cleanNotes.isEmpty()) {
+                        "Catatan lapangan dikosongkan."
+                    } else {
+                        "Catatan lapangan berhasil disimpan."
+                    }
+                    refreshTaskActivitiesIfOpen(taskId)
+                },
+                onFailure = { err ->
+                    syncMessageFlow.value = err.localizedMessage
+                        ?: "Gagal menyimpan catatan lapangan."
+                }
+            )
+        }
+    }
+
+    fun updateTaskDetails(
+        taskId: Long,
+        title: String,
+        location: String,
+        createdAtMillis: Long,
+        trackedSeconds: Long
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            syncMessageFlow.value = "Judul tiket tidak boleh kosong."
+            return
+        }
+        viewModelScope.launch {
+            val allTasks = uiState.value.allTasks.ifEmpty {
+                runCatching { repository.observeAllTasks().first() }.getOrDefault(emptyList())
+            }
+            val targetTask = allTasks.firstOrNull { it.id == taskId }
+            val session = sessionStateFlow.value.prefs
+            val resolvedUserName = session.technicianName.ifBlank { initialTechnicianNameForTesting }
+            val resolvedRole = session.technicianRole.ifBlank { initialTechnicianRoleForTesting }
+            val resolvedUserId = if (session.userId > 0L) session.userId else initialUserIdForTesting
+
+            if (targetTask != null && !com.example.domain.model.TaskPolicyHelper.canEditTaskDetails(
+                    task = targetTask,
+                    currentUserId = resolvedUserId,
+                    currentUserName = resolvedUserName,
+                    currentUserRole = resolvedRole
+                )
+            ) {
+                syncMessageFlow.value =
+                    "Hanya administrator atau teknisi yang ditugaskan yang dapat mengedit tiket ini."
+                return@launch
+            }
+
+            markLocalMutationForEchoSuppression()
+            detailWorkspaceFlow.value = detailWorkspaceFlow.value.copy(isUpdatingAction = true)
+            val result = repository.updateTaskDetails(
+                taskId = taskId,
+                title = cleanTitle,
+                location = location.trim().ifBlank { "Lokasi Lapangan" },
+                createdAtMillis = createdAtMillis,
+                trackedSeconds = trackedSeconds.coerceAtLeast(0L)
+            )
+            detailWorkspaceFlow.value = detailWorkspaceFlow.value.copy(isUpdatingAction = false)
+            result.fold(
+                onSuccess = {
+                    syncMessageFlow.value = "Detail tiket berhasil diperbarui."
+                    refreshTaskActivitiesIfOpen(taskId)
+                },
+                onFailure = { err ->
+                    syncMessageFlow.value = err.localizedMessage
+                        ?: "Gagal memperbarui detail tiket."
+                }
+            )
+        }
+    }
+
     fun delegateTechnicians(taskId: Long, assigneeIds: List<Long>) {
         val cleanIds = assigneeIds.filter { it > 0L }.distinct()
         if (cleanIds.isEmpty()) return
@@ -1263,7 +1515,7 @@ class ScheduleViewModel(
             val session = sessionStateFlow.value.prefs
 
             // Enforce 5 active task WIP limit on newly delegated technicians (excluding this task)
-            if (newlyAddedIds.isNotEmpty() && currentTask?.stage != Stage.DONE) {
+            if (newlyAddedIds.isNotEmpty() && currentTask?.stage?.isTerminal != true) {
                 val limitWarning = ActiveTaskLimitPolicy.checkDelegationLimit(
                     allTasks = allTasks,
                     targetAssigneeIds = newlyAddedIds,
@@ -1426,7 +1678,7 @@ class ScheduleViewModel(
 
     fun updateTaskStage(taskId: Long, newStage: Stage) {
         viewModelScope.launch {
-            if (newStage != Stage.DONE) {
+            if (!newStage.isTerminal) {
                 val allTasks = uiState.value.allTasks.ifEmpty {
                     runCatching { repository.observeAllTasks().first() }.getOrDefault(emptyList())
                 }
@@ -1926,6 +2178,170 @@ class ScheduleViewModel(
         }
     }
 
+    /**
+     * Patch Ke-10: Atomic in-place edit save from ProfileDetailBottomSheet.
+     * Uploads staged avatar (if selected, with strict 10 MB streaming cap) first, then updates
+     * display name, department, sub-department, and optional password via PATCH /api/users/{id}.
+     * Automatically syncs DataStore so TopBar avatar & name refresh instantaneously.
+     */
+    fun saveProfileEdits(
+        context: Context,
+        displayName: String,
+        department: String?,
+        subDepartment: String?,
+        newPassword: String?,
+        stagedAvatarUri: Uri?,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        if (isUpdatingProfileFlow.value || isUploadingAvatarFlow.value) return
+        val cleanName = displayName.trim()
+        if (cleanName.isBlank()) {
+            profileErrorMessageFlow.value = "Nama lengkap tidak boleh kosong."
+            return
+        }
+        val cleanPassword = newPassword?.takeIf { it.isNotEmpty() }
+        if (cleanPassword != null && cleanPassword.length < 8) {
+            profileErrorMessageFlow.value = "Kata sandi baru minimal 8 karakter."
+            return
+        }
+        viewModelScope.launch {
+            isUpdatingProfileFlow.value = true
+            profileErrorMessageFlow.value = null
+            try {
+                if (stagedAvatarUri != null) {
+                    isUploadingAvatarFlow.value = true
+                    val prepared = AvatarUploadHelper.prepareAvatarFromUri(context, stagedAvatarUri)
+                    if (prepared.isFailure) {
+                        val msg = prepared.exceptionOrNull()?.localizedMessage
+                            ?: "Gagal memproses foto profil."
+                        profileErrorMessageFlow.value = msg
+                        syncMessageFlow.value = msg
+                        return@launch
+                    }
+                    val payload = prepared.getOrThrow()
+                    val avatarUploadResult = repository.uploadMyAvatar(
+                        fileName = payload.fileName,
+                        mimeType = payload.mimeType,
+                        bytes = payload.bytes
+                    )
+                    isUploadingAvatarFlow.value = false
+                    if (avatarUploadResult.isFailure) {
+                        val err = avatarUploadResult.exceptionOrNull()
+                        if (err is AccountDeactivatedException) {
+                            handleAccountDeactivated(err.message ?: DEACTIVATED_ACCOUNT_MESSAGE)
+                        } else {
+                            val msg = err?.localizedMessage ?: "Gagal mengunggah foto profil."
+                            profileErrorMessageFlow.value = msg
+                            syncMessageFlow.value = msg
+                        }
+                        return@launch
+                    }
+                }
+
+                repository.updateMyProfile(
+                    displayName = cleanName,
+                    password = cleanPassword,
+                    department = department?.trim(),
+                    subDepartment = subDepartment?.trim()
+                ).fold(
+                    onSuccess = {
+                        profileErrorMessageFlow.value = null
+                        syncMessageFlow.value = "Profil berhasil diperbarui!"
+                        onSuccess?.invoke()
+                    },
+                    onFailure = { err ->
+                        if (err is AccountDeactivatedException) {
+                            handleAccountDeactivated(err.message ?: DEACTIVATED_ACCOUNT_MESSAGE)
+                        } else {
+                            val msg = err.localizedMessage ?: "Gagal memperbarui profil."
+                            profileErrorMessageFlow.value = msg
+                            syncMessageFlow.value = msg
+                        }
+                    }
+                )
+            } finally {
+                isUploadingAvatarFlow.value = false
+                isUpdatingProfileFlow.value = false
+            }
+        }
+    }
+
+    /**
+     * Byte-based overload of [saveProfileEdits] used for deterministic JVM/Robolectric testing.
+     */
+    internal fun saveProfileEditsWithBytes(
+        displayName: String,
+        department: String?,
+        subDepartment: String?,
+        newPassword: String?,
+        stagedAvatarFileName: String? = null,
+        stagedAvatarMimeType: String? = null,
+        stagedAvatarBytes: ByteArray? = null,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        if (isUpdatingProfileFlow.value || isUploadingAvatarFlow.value) return
+        val cleanName = displayName.trim()
+        if (cleanName.isBlank()) {
+            profileErrorMessageFlow.value = "Nama lengkap tidak boleh kosong."
+            return
+        }
+        val cleanPassword = newPassword?.takeIf { it.isNotEmpty() }
+        if (cleanPassword != null && cleanPassword.length < 8) {
+            profileErrorMessageFlow.value = "Kata sandi baru minimal 8 karakter."
+            return
+        }
+        viewModelScope.launch {
+            isUpdatingProfileFlow.value = true
+            profileErrorMessageFlow.value = null
+            try {
+                if (stagedAvatarBytes != null) {
+                    isUploadingAvatarFlow.value = true
+                    val avatarUploadResult = repository.uploadMyAvatar(
+                        fileName = stagedAvatarFileName ?: "avatar.png",
+                        mimeType = stagedAvatarMimeType ?: "image/png",
+                        bytes = stagedAvatarBytes
+                    )
+                    isUploadingAvatarFlow.value = false
+                    if (avatarUploadResult.isFailure) {
+                        val err = avatarUploadResult.exceptionOrNull()
+                        if (err is AccountDeactivatedException) {
+                            handleAccountDeactivated(err.message ?: DEACTIVATED_ACCOUNT_MESSAGE)
+                        } else {
+                            val msg = err?.localizedMessage ?: "Gagal mengunggah foto profil."
+                            profileErrorMessageFlow.value = msg
+                            syncMessageFlow.value = msg
+                        }
+                        return@launch
+                    }
+                }
+                repository.updateMyProfile(
+                    displayName = cleanName,
+                    password = cleanPassword,
+                    department = department?.trim(),
+                    subDepartment = subDepartment?.trim()
+                ).fold(
+                    onSuccess = {
+                        profileErrorMessageFlow.value = null
+                        syncMessageFlow.value = "Profil berhasil diperbarui!"
+                        onSuccess?.invoke()
+                    },
+                    onFailure = { err ->
+                        if (err is AccountDeactivatedException) {
+                            handleAccountDeactivated(err.message ?: DEACTIVATED_ACCOUNT_MESSAGE)
+                        } else {
+                            val msg = err.localizedMessage ?: "Gagal memperbarui profil."
+                            profileErrorMessageFlow.value = msg
+                            syncMessageFlow.value = msg
+                        }
+                    }
+                )
+            } finally {
+                isUploadingAvatarFlow.value = false
+                isUpdatingProfileFlow.value = false
+            }
+        }
+    }
+
     fun clearProfileError() {
         profileErrorMessageFlow.value = null
     }
@@ -1935,6 +2351,9 @@ class ScheduleViewModel(
         activeTaskLimitWarningFlow.value = null
         detailWorkspaceJob?.cancel()
         detailWorkspaceFlow.value = TaskDetailWorkspaceState()
+        worklogFetchJob?.cancel()
+        worklogUiStateFlow.value = WorklogUiState()
+        selectedWorklogMonthFlow.value = WorklogPeriodUtil.currentYearMonthKey(baseEpochDayProvider())
         pendingNotificationTaskIdFlow.value = null
         profileErrorMessageFlow.value = null
         syncMessageFlow.value = null
@@ -1942,8 +2361,9 @@ class ScheduleViewModel(
         activityNotificationsFlow.value = emptyList()
         resetDelegationBaseline(suppressUntilInitialSync = false)
         resetDrawerFilters()
-        // Safe clear: preserves unsynced offline tasks (isSynced = false) in Room!
+        // Safe clear: preserves unsynced offline tasks (isSynced = false) in Room while wiping sensitive caches!
         repository.clearSyncedCacheOnLogout()
+        repository.clearLocalSensitiveCaches()
         appPreferences?.clearAuthToken()
         loginErrorMessageFlow.value = message.ifBlank { DEACTIVATED_ACCOUNT_MESSAGE }
     }
@@ -1953,6 +2373,9 @@ class ScheduleViewModel(
             selectedSheetTaskIdFlow.value = null
             detailWorkspaceJob?.cancel()
             detailWorkspaceFlow.value = TaskDetailWorkspaceState()
+            worklogFetchJob?.cancel()
+            worklogUiStateFlow.value = WorklogUiState()
+            selectedWorklogMonthFlow.value = WorklogPeriodUtil.currentYearMonthKey(baseEpochDayProvider())
             pendingNotificationTaskIdFlow.value = null
             loginErrorMessageFlow.value = null
             profileErrorMessageFlow.value = null
@@ -1961,7 +2384,9 @@ class ScheduleViewModel(
             activityNotificationsFlow.value = emptyList()
             resetDelegationBaseline(suppressUntilInitialSync = false)
             resetDrawerFilters()
+            repository.revokeServerSessionBestEffort()
             repository.clearSyncedCacheOnLogout()
+            repository.clearLocalSensitiveCaches()
             appPreferences?.clearAuthToken()
         }
     }
@@ -2003,7 +2428,7 @@ class ScheduleViewModel(
     ): List<DayHorizonModel> {
         val groupedByDay = allTasks.groupBy { it.scheduledDateEpochDay }
         val overdueActiveTasks = allTasks.filter {
-            it.scheduledDateEpochDay < baseEpochDay && it.stage != Stage.DONE
+            it.scheduledDateEpochDay < baseEpochDay && !it.stage.isTerminal
         }
         return horizonEpochDays.map { epochDay ->
             val dayTasks = if (epochDay == baseEpochDay) {
@@ -2014,11 +2439,11 @@ class ScheduleViewModel(
             val holiday = holidaysByEpochDay[epochDay]
             val indicator = when {
                 dayTasks.isEmpty() -> DayIndicatorType.NONE
-                dayTasks.any { it.priority == Priority.P1_CRITICAL && it.stage != Stage.DONE } ->
+                dayTasks.any { it.priority == Priority.P1_CRITICAL && !it.stage.isTerminal } ->
                     DayIndicatorType.CRITICAL_P1
-                dayTasks.any { it.priority == Priority.P2_HIGH && it.stage != Stage.DONE } ->
+                dayTasks.any { it.priority == Priority.P2_HIGH && !it.stage.isTerminal } ->
                     DayIndicatorType.HIGH_P2
-                dayTasks.all { it.stage == Stage.DONE } -> DayIndicatorType.ALL_DONE
+                dayTasks.all { it.stage.isTerminal } -> DayIndicatorType.ALL_DONE
                 else -> DayIndicatorType.NORMAL
             }
             DayHorizonModel(
@@ -2075,9 +2500,9 @@ class ScheduleViewModel(
     ): List<FieldNotificationItem> {
         val items = mutableListOf<FieldNotificationItem>()
 
-        // 1. Active P1 Critical tickets (unfinished)
+        // 1. Active P1 Critical tickets (unfinished & not canceled)
         val activeP1Tasks = allTasks
-            .filter { it.priority == Priority.P1_CRITICAL && it.stage != Stage.DONE }
+            .filter { it.priority == Priority.P1_CRITICAL && !it.stage.isTerminal }
             .sortedWith(
                 compareBy<Task> { it.scheduledDateEpochDay }
                     .thenByDescending { it.createdAtMillis }
@@ -2153,6 +2578,7 @@ class ScheduleViewModel(
 
     companion object {
         const val SSE_PULL_DEBOUNCE_MILLIS = 3_000L
+        const val SSE_PROFILE_DEBOUNCE_MILLIS = 400L
         const val SELF_MUTATION_ECHO_SUPPRESS_MILLIS = 4_000L
         const val FALLBACK_POLL_INTERVAL_MILLIS = 90_000L
         const val RESUME_SYNC_COOLDOWN_MILLIS = 45_000L
@@ -2174,7 +2600,8 @@ class ScheduleViewModelFactory(
     private val appPreferences: AppPreferences,
     private val sseEventClient: SseEventClient,
     private val notificationDispatcher: TaskNotificationDispatcher? = null,
-    private val connectivityMonitor: ConnectivityMonitor? = null
+    private val connectivityMonitor: ConnectivityMonitor? = null,
+    private val worklogRepository: WorklogRepository? = null
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2185,7 +2612,8 @@ class ScheduleViewModelFactory(
                 sseEventClient = sseEventClient,
                 notificationDispatcher = notificationDispatcher,
                 connectivityMonitor = connectivityMonitor,
-                enableAutoSyncRetry = true
+                enableAutoSyncRetry = true,
+                worklogRepository = worklogRepository
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

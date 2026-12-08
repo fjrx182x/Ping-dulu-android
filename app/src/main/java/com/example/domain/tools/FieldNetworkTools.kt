@@ -1,5 +1,6 @@
 package com.example.domain.tools
 
+import com.example.data.remote.TrustedOriginGuard
 import com.example.domain.model.DateEpochUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -535,15 +536,25 @@ object FieldNetworkTools {
             !trimmed.startsWith("https://", ignoreCase = true)
         ) {
             val hostOnly = trimmed.substringBefore("/").substringBefore(":").lowercase(Locale.US)
-            if (hostOnly == "ping.fjrx.my.id" || hostOnly.endsWith(".ping.fjrx.my.id")) {
-                "https://$trimmed"
-            } else {
+            if (isLocalOrPrivateHost(hostOnly)) {
                 "http://$trimmed"
+            } else {
+                "https://$trimmed"
             }
         } else {
             trimmed
         }
         return withProtocol.trimEnd('/')
+    }
+
+    private fun isLocalOrPrivateHost(host: String): Boolean {
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1") return true
+        if (host.startsWith("10.") || host.startsWith("192.168.")) return true
+        if (host.startsWith("172.")) {
+            val secondOctet = host.removePrefix("172.").substringBefore(".").toIntOrNull()
+            if (secondOctet != null && secondOctet in 16..31) return true
+        }
+        return false
     }
 
     /**
@@ -1127,10 +1138,11 @@ object FieldNetworkTools {
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             useCaches = false
-            instanceFollowRedirects = true
+            // Never auto-follow redirects that could forward Authorization headers to foreign hosts
+            instanceFollowRedirects = false
             setRequestProperty("User-Agent", "PingDulu-Android-FieldOps")
             setRequestProperty("Cache-Control", "no-cache, no-store")
-            if (!bearerToken.isNullOrBlank()) {
+            if (!bearerToken.isNullOrBlank() && TrustedOriginGuard.isAllowedForAuthHeader(urlString)) {
                 setRequestProperty("Authorization", "Bearer $bearerToken")
             }
         }

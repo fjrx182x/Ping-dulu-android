@@ -34,13 +34,19 @@ object TaskPolicyHelper {
         return false
     }
 
+    fun isAdminRole(role: String): Boolean {
+        val clean = role.trim()
+        return clean.equals("admin", ignoreCase = true) ||
+            clean.equals("administrator", ignoreCase = true)
+    }
+
     fun canCompleteOrDelete(
         task: Task,
         currentUserId: Long,
         currentUserName: String,
         currentUserRole: String
     ): Boolean {
-        val isAdmin = currentUserRole.trim().equals("admin", ignoreCase = true)
+        val isAdmin = isAdminRole(currentUserRole)
 
         // 1. Created by technician on Android
         val isAndroidTechOrigin = task.creatorClient.equals("android", ignoreCase = true) ||
@@ -77,9 +83,58 @@ object TaskPolicyHelper {
         currentUserName: String,
         currentUserRole: String
     ): Boolean {
-        if (task.stage == Stage.DONE) return false
-        val isAdmin = currentUserRole.trim().equals("admin", ignoreCase = true)
-        if (isAdmin) return true
+        if (task.stage.isTerminal) return false
+        if (isAdminRole(currentUserRole)) return true
+        return isCurrentUserAssigned(
+            task = task,
+            currentUserId = currentUserId,
+            currentUserName = currentUserName
+        )
+    }
+
+    fun isCreatedByCurrentUser(
+        task: Task,
+        currentUserId: Long,
+        currentUserName: String
+    ): Boolean {
+        val isCreatorById = task.createdById != null &&
+            task.createdById > 0L &&
+            currentUserId > 0L &&
+            task.createdById == currentUserId
+        val isCreatorByName = !task.createdByName.isNullOrBlank() &&
+            currentUserName.isNotBlank() &&
+            task.createdByName.trim().equals(currentUserName.trim(), ignoreCase = true)
+        return isCreatorById || isCreatorByName
+    }
+
+    /**
+     * Allows entering or updating field technical notes ("Catatan Teknis & Lapangan")
+     * whenever the task is delegated/assigned to the current technician, created by the
+     * current technician, or when the current user is an admin.
+     */
+    fun canEditTechnicalNotes(
+        task: Task,
+        currentUserId: Long,
+        currentUserName: String,
+        currentUserRole: String
+    ): Boolean {
+        if (isAdminRole(currentUserRole)) return true
+        if (isCurrentUserAssigned(task, currentUserId, currentUserName)) return true
+        if (isCreatedByCurrentUser(task, currentUserId, currentUserName)) return true
+        return canCompleteOrDelete(task, currentUserId, currentUserName, currentUserRole)
+    }
+
+    /**
+     * Strictly allows editing task title, location, reported time, and tracked duration
+     * ONLY for Administrators or technicians currently assigned to the task.
+     */
+    fun canEditTaskDetails(
+        task: Task,
+        currentUserId: Long,
+        currentUserName: String,
+        currentUserRole: String
+    ): Boolean {
+        if (isAdminRole(currentUserRole)) return true
         return isCurrentUserAssigned(
             task = task,
             currentUserId = currentUserId,

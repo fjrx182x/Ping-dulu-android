@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessTime
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.LocationOn
@@ -48,6 +49,7 @@ fun TaskGridCard(
         Stage.IN_PROGRESS -> BorderStroke(1.5.dp, extendedColors.pillInProgress)
         Stage.DONE -> BorderStroke(1.2.dp, extendedColors.pillDone)
         Stage.BACKLOG -> BorderStroke(1.dp, extendedColors.cardBorderSubtle)
+        Stage.CANCELED -> BorderStroke(1.dp, extendedColors.pillCanceled.copy(alpha = 0.5f))
     }
 
     Surface(
@@ -155,29 +157,32 @@ fun TaskGridCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
+                        val footerIcon = when (task.stage) {
+                            Stage.DONE -> Icons.Rounded.CheckCircle
+                            Stage.CANCELED -> Icons.Rounded.Cancel
+                            else -> Icons.Rounded.AccessTime
+                        }
+                        val footerDescription = when (task.stage) {
+                            Stage.DONE -> "Selesai · Waktu lapor"
+                            Stage.CANCELED -> "Dibatalkan · Waktu lapor"
+                            else -> "Waktu lapor"
+                        }
+                        val footerTint = when (task.stage) {
+                            Stage.DONE -> extendedColors.pillDone
+                            Stage.CANCELED -> extendedColors.pillCanceled
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                         Icon(
-                            imageVector = if (task.stage == Stage.DONE) {
-                                Icons.Rounded.CheckCircle
-                            } else {
-                                Icons.Rounded.AccessTime
-                            },
-                            contentDescription = if (task.stage == Stage.DONE) "Selesai · Waktu lapor" else "Waktu lapor",
-                            tint = if (task.stage == Stage.DONE) {
-                                extendedColors.pillDone
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            imageVector = footerIcon,
+                            contentDescription = footerDescription,
+                            tint = footerTint,
                             modifier = Modifier.size(12.dp)
                         )
                         Text(
                             text = reportedCompact,
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (task.stage == Stage.DONE) {
-                                extendedColors.pillDone
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            color = footerTint,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -207,6 +212,7 @@ fun TaskListCard(
         Stage.IN_PROGRESS -> BorderStroke(1.5.dp, extendedColors.pillInProgress)
         Stage.DONE -> BorderStroke(1.2.dp, extendedColors.pillDone)
         Stage.BACKLOG -> BorderStroke(1.dp, extendedColors.cardBorderSubtle)
+        Stage.CANCELED -> BorderStroke(1.dp, extendedColors.pillCanceled.copy(alpha = 0.5f))
     }
 
     Surface(
